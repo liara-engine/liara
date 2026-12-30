@@ -45,7 +45,15 @@
         "dev": {
           "abi": "0.2.1"
         },
-        "0.1.0": "0.2.1"
+        "0.1.0": "0.2.1",
+        "0.1.1": {
+          "abi": "dev",
+          "note": "Needs the module function lists, which no ABI release contains yet"
+        },
+        "0.1.2": {
+          "abi": "dev",
+          "note": "Needs the module function lists, which no ABI release contains yet"
+        }
       }
     }
   }

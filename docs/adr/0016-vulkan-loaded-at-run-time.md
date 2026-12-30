@@ -10,6 +10,10 @@ sidebar:
 |----------|------------|----------|
 | Accepted | 2026-11-10 | Antoine  |
 
+:::note[The Windows legs of CI now have a Vulkan]
+[ADR 0021](../0021-software-vulkan-on-the-windows-runners/) takes the question deferred below, and installs a software driver there after the ordinary tests have run. The Linux legs still have none, and this decision stands.
+:::
+
 ## Context
 
 Stage 3 of [v0.1](../../roadmap/v0-1/) gives `liara-renderer` its first Vulkan code: `liara_renderer_create` creates an instance, selects a physical device, and creates a logical device, a queue, a command pool and a VMA allocator. The usual way a program reaches Vulkan is to link against the loader, `libvulkan.so.1` on Linux and `vulkan-1.dll` through its import library on Windows, which CMake exposes as `Vulkan::Vulkan`. The loader then becomes a load-time dependency of whatever links the renderer: the launcher itself under the static presets, and `liara_renderer.so` under `-link` and `-runtime`.

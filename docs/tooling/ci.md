@@ -39,6 +39,12 @@ The two legs marked in the last column configure with `LIARA_INTERFACES_REQUIRE_
 
 The matrix runs on Ubuntu rather than Arch because GitHub-hosted runners do not offer Arch and a self-hosted one would be operational work with no owner. What backs the claim that the project supports Arch is that it is the machine the engine is developed on daily, and CI treats Ubuntu as a reasonable stand-in for a modern Linux.
 
+### Vulkan on the Windows legs
+
+No GitHub-hosted runner has a GPU, so the test step of every leg excludes the labels `gpu` and `display`. The three Windows legs then install lavapipe, a Vulkan driver that runs on the CPU, and run those labels in a second step. [ADR 0021](../../adr/0021-software-vulkan-on-the-windows-runners/) records why, why Linux does not do the same, and what this leaves unchecked on Windows.
+
+The `windows-release` leg also keeps the launcher and its DLLs for seven days, as the artifact `liara-launcher-windows-release` of the run. It starts without a build, on Windows or under Wine.
+
 ## Parallelism and caching
 
 Each leg runs independently, and the caching is aggressive in one place and absent in another.
@@ -69,7 +75,7 @@ Each module repository keeps small caller files in `.github/workflows/` (build, 
 
 ### The catalog
 
-**Build and quality.** `reusable-build-and-test.yml` assembles the workspace superbuild around the calling repository and runs the matrix above; it takes the repository name, the matrix as a JSON array, and the CTest labels to exclude, `gpu|display` by default. `reusable-lint.yml` runs clang-format over the calling repository's tracked sources and clang-tidy over its translation units against the workspace's compilation database, excluding generated files by pattern, because reformatting a file that is compared byte-for-byte against its generator breaks the check that produced it.
+**Build and quality.** `reusable-build-and-test.yml` assembles the workspace superbuild around the calling repository and runs the matrix above; it takes the repository name, the matrix as a JSON array, and the CTest labels to exclude, `gpu|display` by default, which the Windows legs run [separately](#vulkan-on-the-windows-legs). `reusable-lint.yml` runs clang-format over the calling repository's tracked sources and clang-tidy over its translation units against the workspace's compilation database, excluding generated files by pattern, because reformatting a file that is compared byte-for-byte against its generator breaks the check that produced it.
 
 There is no separate shared-library workflow. The `-link` and `-runtime` legs already build every module as a shared library and, for `-runtime`, make the launcher resolve them through `dlopen` or `LoadLibrary`, so a dedicated workflow would duplicate them under another name and drift.
 

@@ -1,6 +1,6 @@
 ---
 title: Architecture decision records
-description: What a record holds, how the format differs from the plain Nygard template, and the index of the nineteen written so far.
+description: What a record holds, how the format differs from the plain Nygard template, and the index of the twenty written so far.
 sidebar:
     label: Overview
     order: 0
@@ -45,5 +45,6 @@ Every record opens with a table giving its status, its date, and who decided. St
 | [0017](./0017-glslc-built-by-vcpkg/)                      | glslc built by vcpkg                                        | Accepted |
 | [0018](./0018-a-fixed-time-step/)                         | A fixed time step, in the framework                         | Accepted |
 | [0019](./0019-the-renderer-recreates-its-swapchain/)      | The renderer recreates its own swapchain                    | Accepted |
+| [0020](./0020-pre-releases-between-two-abi-versions/)     | Pre-releases between two ABI versions                       | Accepted |
 
 New tooling requires a record of its own, which is what [The inventory](../tooling/#the-inventory) states. The bootstrapping exemption that used to stand beside that rule expired when [Phase 0](../roadmap/phase-0/) closed, so the rule now has no exception.

@@ -16,6 +16,10 @@ sidebar:
 [ADR 0011](../0011-removing-the-degraded-compatibility-state/) removes `DEGRADED`: a provided minor below the required minor is now `INCOMPATIBLE`, and negotiation has three outcomes rather than four. Everything else below still holds — the packed encoding, rules 1 to 3, and the 0.0.x lockstep.
 :::
 
+:::note[Pre-releases have a rule of their own]
+[ADR 0020](../0020-pre-releases-between-two-abi-versions/) adds one, applied before the four below: an alpha is compatible with itself and nothing else. Its number travels beside the version word, which keeps its three components.
+:::
+
 ## Context
 
 Modules version independently and have to agree at their boundary. Two things needed deciding: how a version is written down in the ABI, and what "compatible" means when two of them differ.

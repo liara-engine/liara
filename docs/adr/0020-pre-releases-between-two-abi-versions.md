@@ -8,9 +8,9 @@ sidebar:
 
 | Status   | Date       | Deciders |
 |----------|------------|----------|
-| Proposed | 2026-12-30 | Antoine  |
+| Accepted | 2026-12-30 | Antoine  |
 
-If accepted, extends [ADR 0005](../0005-version-encoding-and-compatibility/) with one rule and leaves its encoding alone.
+Extends [ADR 0005](../0005-version-encoding-and-compatibility/) with one rule and leaves its encoding alone.
 
 ## Context
 

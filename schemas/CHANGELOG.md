@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/liara-engine/liara/compare/schemas-v0.1.2...schemas-v0.2.0) (2026-12-30)
+
+
+### Features
+
+* abi prereleases ([#59](https://github.com/liara-engine/liara/issues/59)) ([07012b8](https://github.com/liara-engine/liara/commit/07012b824204f5266f9474abe9e97e26b071b03f))
+
 ## [0.1.2](https://github.com/liara-engine/liara/compare/schemas-v0.1.1...schemas-v0.1.2) (2026-08-27)
 
 

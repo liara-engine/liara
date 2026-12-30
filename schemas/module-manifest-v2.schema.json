@@ -145,15 +145,21 @@
       "pattern": "^(dev|\\d+\\.\\d+\\.\\d+)$"
     },
 
+    "abiVersion": {
+      "type": "string",
+      "pattern": "^(dev|\\d+\\.\\d+\\.\\d+(-alpha\\.[1-9]\\d*)?)$",
+      "description": "A version, or an alpha of one. Only an ABI target may name an alpha: a repository's own alphas have no entry in `versions` and are never `latest`."
+    },
+
     "abiTarget": {
       "description": "One or more ABI versions this version is built against. Each is an anchor, not a result: the set of ABI versions actually accepted is the union of the compatibility rule of INTERFACES.md section 8.5 applied to each anchor. Several anchors are only meaningful across major versions, since within one major the rule already covers the range; declaring two means the version is claimed to work under both, which is a claim CI is expected to exercise.",
       "oneOf": [
-        { "$ref": "#/$defs/version" },
+        { "$ref": "#/$defs/abiVersion" },
         {
           "type": "array",
           "minItems": 1,
           "uniqueItems": true,
-          "items": { "$ref": "#/$defs/version" }
+          "items": { "$ref": "#/$defs/abiVersion" }
         }
       ]
     },

@@ -83,7 +83,25 @@ From v0.1 those two options are off, because the policy in [Version numbers](../
 
 The 0.0.x lockstep rule of [ADR 0005](../../adr/0005-version-encoding-and-compatibility/) stays load-bearing for as long as any repository sits at 0.0.x, which today is `liara-platform` alone.
 
-Each module's configuration also carries `extra-files`, so the release commit rewrites `$.metadata.latest` in `manifest.json` and `$.version` in `vcpkg.json` alongside the tag. Those two fields are therefore never edited by hand.
+Each module's configuration also carries `extra-files`, so the release commit rewrites `$.metadata.latest` in `manifest.json` and `$.version` in `vcpkg.json` alongside the tag. Those two fields are therefore never edited by hand. During an [alpha phase](#pre-releases) the first is left alone.
+
+### Pre-releases
+
+From v0.2, a repository can release alphas of its next version, `2.0.0-alpha.1` then `2.0.0-alpha.2`, and make breaking changes between them without raising the major each time. [ADR 0020](../../adr/0020-pre-releases-between-two-abi-versions/) gives the rules they follow; this is how release-please is told.
+
+One commit enters the phase, by changing the package's entry in `release-please-config.json`:
+
+```json title="release-please-config.json"
+"versioning": "prerelease",
+"prerelease": true,
+"prerelease-type": "alpha.1",
+```
+
+The same commit removes the `extra-files` entry that writes `$.metadata.latest`, since `latest` stays on the last final version. The manifest check fails if an alpha ends up there.
+
+One commit leaves it, by setting `prerelease` to `false` and restoring that entry. The release pull request then proposes the final version. If nothing releasable has landed since the last alpha, that commit carries a `Release-As: 2.0.0` footer, without which no release pull request opens.
+
+An alpha is published by merging the release pull request, like any version, so leaving that pull request open costs nothing. Cutting one is worth it when something needs a released set, and an alpha of the ABI is only usable once the modules have been released against it. Before a module's alpha is released, the `dev` row of its `manifest.json` names the exact ABI alpha it is built against.
 
 ### Several packages in one repository
 

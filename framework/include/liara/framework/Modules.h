@@ -20,6 +20,8 @@ namespace Liara::Framework
      * Every module is checked even after one fails, so that a host reporting the result names all
      * of the incompatible modules at once rather than the first one.
      *
+     * A module built against an ABI alpha is accepted by a build of that same alpha and by no other.
+     *
      * @param modules The module descriptions to check. A null entry counts as a failure.
      * @param out The stream each verdict is written to.
      * @return True when every module is compatible, false otherwise.
@@ -35,7 +37,8 @@ namespace Liara::Framework
                 continue;
             }
 
-            if (const liara_version_compat_t compat = liara_abi_is_compatible(module->abi_version);
+            if (const liara_version_compat_t compat =
+                    liara_abi_is_compatible(module->abi_version, module->abi_prerelease);
                 compat == LIARA_VERSION_COMPAT_EXACT || compat == LIARA_VERSION_COMPAT_COMPATIBLE) {
                 out << std::format("{} {} is available and compatible (ABI {}).\n",
                                    module->module_name,
@@ -43,10 +46,11 @@ namespace Liara::Framework
                                    module->abi_version_str);
             }
             else {
-                out << std::format("Error: {} {} is not compatible with ABI {}.\n",
+                out << std::format("Error: {} {} targets ABI {}, which is not compatible with ABI {}.\n",
                                    module->module_name,
                                    module->module_version_str,
-                                   module->abi_version_str);
+                                   module->abi_version_str,
+                                   LIARA_ABI_VERSION_STR);
                 compatible = false;
             }
         }

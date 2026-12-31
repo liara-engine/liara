@@ -46,5 +46,6 @@ Every record opens with a table giving its status, its date, and who decided. St
 | [0018](./0018-a-fixed-time-step/)                         | A fixed time step, in the framework                         | Accepted |
 | [0019](./0019-the-renderer-recreates-its-swapchain/)      | The renderer recreates its own swapchain                    | Accepted |
 | [0020](./0020-pre-releases-between-two-abi-versions/)     | Pre-releases between two ABI versions                       | Accepted |
+| [0021](./0021-software-vulkan-on-the-windows-runners/)    | Software Vulkan on the Windows runners                      | Accepted |
 
 New tooling requires a record of its own, which is what [The inventory](../tooling/#the-inventory) states. The bootstrapping exemption that used to stand beside that rule expired when [Phase 0](../roadmap/phase-0/) closed, so the rule now has no exception.

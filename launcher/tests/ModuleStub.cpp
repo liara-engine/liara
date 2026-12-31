@@ -31,7 +31,7 @@
 namespace
 {
     /** The ABI this stub claims: the one being built, or the next major when the build asks for a mismatch. */
-    constexpr bool NEXT_MAJOR = LIARA_STUB_NEXT_MAJOR != 0;
+    constexpr bool NEXT_MAJOR = LIARA_STUB_NEXT_MAJOR;
     constexpr uint32_t ABI_VERSION =
         NEXT_MAJOR ? LIARA_MAKE_VERSION_UNSAFE(LIARA_ABI_VERSION_MAJOR + 1, 0, 0) : LIARA_ABI_VERSION;
     constexpr uint32_t ABI_PRERELEASE = NEXT_MAJOR ? 0 : LIARA_ABI_VERSION_PRERELEASE;

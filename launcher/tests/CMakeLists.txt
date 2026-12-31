@@ -18,7 +18,7 @@ foreach(name IN ITEMS Core Platform Renderer)
     target_compile_definitions(${target}
             PUBLIC  LIARA_${upper}_$<IF:$<BOOL:${BUILD_SHARED_LIBS}>,SHARED,STATIC>
             PRIVATE LIARA_${upper}_BUILD LIARA_STUB_${upper} LIARA_STUB_NAME="${name}"
-                    LIARA_STUB_NEXT_MAJOR=$<STREQUAL:${name},Core>)
+                    LIARA_STUB_NEXT_MAJOR=$<IF:$<STREQUAL:${name},Core>,true,false>)
     set_target_properties(${target} PROPERTIES
             OUTPUT_NAME liara_${lower}
             RUNTIME_OUTPUT_DIRECTORY "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/${stub_dir}"

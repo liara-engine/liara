@@ -27,7 +27,7 @@ Every tool the project uses, with the page that covers it.
 | Test framework           | doctest                                                           | [Testing](./testing/)                           |
 | Cross-language ABI tests | Zig and Rust (cargo)                                              | [Testing](./testing/)                           |
 | Code formatter           | clang-format 20, the major CI uses                                | [Static analysis](./static-analysis/)           |
-| Static analysis          | clang-tidy 20+                                                    | [Static analysis](./static-analysis/)           |
+| Static analysis          | clang-tidy 20, the major CI uses                                  | [Static analysis](./static-analysis/)           |
 | Conventional commits     | commitlint, in CI, without Husky                                  | [Commits and releases](./commits-and-releases/) |
 | Release automation       | release-please                                                    | [Commits and releases](./commits-and-releases/) |
 | Documentation site       | Astro with Starlight, through the shared preset                   | [The documentation pipeline][ds-pipeline]       |

@@ -9,6 +9,7 @@ import argparse
 import tempfile
 import re
 import hashlib
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 # --- Configuration -----------------------------------------------------------
@@ -66,33 +67,34 @@ def get_tool_version(args):
     match = re.search(r'(\d+(\.\d+)+)', out)
     return match.group(1) if match else None
 
-# The major CI formats with: reusable-lint.yml in liara-engine/.github installs clang-format-20. Another major can
-# format the same source differently under the same .clang-format (clang-format 23 puts a struct with one member on
-# a single line), so a local check run with it would pass code CI rejects, or the reverse.
-CI_CLANG_FORMAT_MAJOR = 20
+# The major of clang-format and clang-tidy CI runs: reusable-lint.yml in liara-engine/.github installs both as 20.
+# Another major can judge the same source differently: clang-format 23 lays out a struct with one member on a single
+# line, and clang-tidy 23 misses a redundant expression 20 reports. A local check run with it would pass code CI
+# rejects, or the reverse.
+CI_CLANG_TOOLS_MAJOR = 20
 
-def clang_format_major(cmd):
+def tool_major(cmd):
     version = get_tool_version(cmd + ["--version"])
     return int(version.split(".")[0]) if version else None
 
-def resolve_clang_format():
-    """The command running CI's clang-format major, else the local clang-format with a warning, else None.
+def resolve_clang_tool(name):
+    """The command running CI's major of clang-format or clang-tidy, else the local one with a warning, else None.
 
-    Tried in order: clang-format-<major> (the Debian and Ubuntu name), a clang-format whose major matches, then
-    the PyPI build of that major through uvx, which needs no system package.
+    Tried in order: <name>-<major> (the Debian and Ubuntu name), a <name> whose major matches, then the PyPI build
+    of that major through uvx, which needs no system package.
     """
-    for name in (f"clang-format-{CI_CLANG_FORMAT_MAJOR}", "clang-format"):
-        if has_tool(name) and clang_format_major([name]) == CI_CLANG_FORMAT_MAJOR:
-            return [name]
+    for candidate in (f"{name}-{CI_CLANG_TOOLS_MAJOR}", name):
+        if has_tool(candidate) and tool_major([candidate]) == CI_CLANG_TOOLS_MAJOR:
+            return [candidate]
     if has_tool("uvx"):
-        cmd = ["uvx", "--quiet", "--from", f"clang-format=={CI_CLANG_FORMAT_MAJOR}.*", "clang-format"]
-        if clang_format_major(cmd) == CI_CLANG_FORMAT_MAJOR:
+        cmd = ["uvx", "--quiet", "--from", f"{name}=={CI_CLANG_TOOLS_MAJOR}.*", name]
+        if tool_major(cmd) == CI_CLANG_TOOLS_MAJOR:
             return cmd
-    if has_tool("clang-format"):
-        warn(f"clang-format {CI_CLANG_FORMAT_MAJOR}, the version CI uses, was found neither as "
-             f"clang-format-{CI_CLANG_FORMAT_MAJOR} nor through uvx; using clang-format "
-             f"{clang_format_major(['clang-format'])}, whose output may differ from CI's.")
-        return ["clang-format"]
+    if has_tool(name):
+        warn(f"{name} {CI_CLANG_TOOLS_MAJOR}, the version CI uses, was found neither as "
+             f"{name}-{CI_CLANG_TOOLS_MAJOR} nor through uvx; using {name} {tool_major([name])}, "
+             f"whose verdict may differ from CI's.")
+        return [name]
     return None
 
 def version_ge(actual, minimum):
@@ -630,14 +632,14 @@ def do_check(args):
     # 1. clang-format
     if not args.no_format:
         def step_format():
-            clang_format = resolve_clang_format()
+            clang_format = resolve_clang_tool("clang-format")
             if clang_format is None:
                 print("  clang-format not found.", file=sys.stderr)
                 return False
             if not sources:
                 print("  No C/C++ sources found; nothing to format.")
                 return True
-            print(f"  Using {' '.join(clang_format)} (clang-format {clang_format_major(clang_format)})")
+            print(f"  Using {' '.join(clang_format)} (clang-format {tool_major(clang_format)})")
 
             success = True
             grouped_sources = group_by_config(sources, ".clang-format")
@@ -684,7 +686,8 @@ def do_check(args):
     # 3. clang-tidy
     if not args.no_tidy:
         def step_tidy():
-            if not has_tool("clang-tidy"):
+            clang_tidy = resolve_clang_tool("clang-tidy")
+            if clang_tidy is None:
                 print("  clang-tidy not found.", file=sys.stderr)
                 return False
 
@@ -694,30 +697,38 @@ def do_check(args):
                 print(f"  No compile_commands.json in {build_dir}; configure first.", file=sys.stderr)
                 return False
 
-            tu_sources = [s for s in sources if s.endswith(('.c', '.cc', '.cpp', '.cxx'))]
+            # A source the preset does not build has no compile command, and clang-tidy would guess one.
+            compiled = {os.path.realpath(os.path.join(entry["directory"], entry["file"]))
+                        for entry in json.loads(compile_commands.read_text(encoding="utf-8"))}
+            tu_sources = [s for s in sources if os.path.realpath(s) in compiled]
             if not tu_sources:
                 print("  No translation units found; nothing for clang-tidy.")
                 return True
+            print(f"  Using {' '.join(clang_tidy)} (clang-tidy {tool_major(clang_tidy)})")
 
+            def tidy(local_config, source):
+                cmd = clang_tidy + ["-quiet", "-p", str(build_dir)]
+                if local_config:
+                    cmd.append(f"--config-file={local_config}")
+                return subprocess.run(cmd + [source], capture_output=True, text=True)
+
+            # In parallel here rather than through run-clang-tidy, which the PyPI build does not ship.
             success = True
-            grouped_sources = group_by_config(tu_sources, ".clang-tidy")
-
-            for local_config, files in grouped_sources.items():
-                if has_tool("run-clang-tidy"):
-                    patterns = [re.escape(s) for s in files]
-                    cmd = ["run-clang-tidy", "-quiet", "-p", str(build_dir)]
-                    if local_config:
-                        cmd.extend(["-config-file", str(local_config)])
-                    cmd.extend(patterns)
-                else:
-                    cmd = ["clang-tidy", "-p", str(build_dir)]
-                    if local_config:
-                        cmd.append(f"--config-file={local_config}")
-                    cmd.extend(files)
-
-                code, _ = run_cmd(cmd)
-                if code != 0:
-                    success = False
+            with ThreadPoolExecutor(max_workers=os.cpu_count()) as pool:
+                runs = {pool.submit(tidy, local_config, source): source
+                        for local_config, files in group_by_config(tu_sources, ".clang-tidy").items()
+                        for source in files}
+                for done, run in enumerate(as_completed(runs), start=1):
+                    result = run.result()
+                    failed = result.returncode != 0
+                    print(f"  [{done}/{len(runs)}] {runs[run]}{': FAILED' if failed else ''}", flush=True)
+                    # A finding that is not an error is on stdout too. stderr only counts suppressed warnings, unless
+                    # clang-tidy itself could not run.
+                    if result.stdout:
+                        print(result.stdout, flush=True)
+                    if failed:
+                        print(result.stderr, file=sys.stderr, flush=True)
+                        success = False
 
             return success
 

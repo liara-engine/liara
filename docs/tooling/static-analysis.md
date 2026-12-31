@@ -25,7 +25,9 @@ There is no optional pre-commit hook. `./scripts/liara.sh check --fix` applies t
 
 ## clang-tidy
 
-clang-tidy 20 or newer, run in the integration tier against the workspace's compilation database, over every tracked translation unit of the repository under test minus the generated-file exclusions. The baseline enables whole families (`bugprone-*`, `cert-*`, `cppcoreguidelines-*`, `modernize-*`, `performance-*`, `portability-*`, `readability-*` and more) with a short list of subtractions, rather than turning on `*`.
+clang-tidy 20, exactly the major CI installs, run in the integration tier against the workspace's compilation database, over every tracked translation unit of the repository under test minus the generated-file exclusions. The baseline enables whole families (`bugprone-*`, `cert-*`, `cppcoreguidelines-*`, `modernize-*`, `performance-*`, `portability-*`, `readability-*` and more) with a short list of subtractions, rather than turning on `*`.
+
+The major matters here for the same reason, and `./scripts/liara.sh check` looks for clang-tidy 20 the way it looks for clang-format 20, with the same fallback and the same warning. Each major adds checks and changes what the existing ones report: clang-tidy 20 rejects a comparison of a macro that expands to `0` with `0`, and clang-tidy 23 says nothing.
 
 `WarningsAsErrors` is set to `*` with four exceptions, which means the practical gate is zero warnings on the repository, not zero new ones. A warning in code the pull request never touched still fails it.
 

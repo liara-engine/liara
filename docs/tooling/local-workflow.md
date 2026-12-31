@@ -13,7 +13,7 @@ The subcommands are `verify`, `setup`, `build`, `test`, `launch`, `clean` and `c
 
 `launch` passes everything after `--` to the launcher, as in `./scripts/liara.sh launch -- --gpu 6800`. The launcher takes three options:
 
-- `--smoke` loads and negotiates every module and creates the core and platform instances, then stops, with no window and no GPU. It is what the `launcher_smoke` test runs in CI.
+- `--smoke` loads and negotiates every module and creates the core and platform instances, then stops, with no window and no GPU. It is what the `launcher_smoke` test runs in CI. `launcher_refuses_abi_mismatch` runs it too, on a launcher built against stub modules, one of which targets the next major of the ABI, and requires a refusal before any of them is called.
 - `--gpu <name>` passes `<name>` to the renderer as its preferred GPU, which [liara-renderer](../../modules/renderer/) describes. The renderer logs every GPU it could use, so the names to pass are on screen after one run.
 - `--frames <count>` stops after that many frames, through the same shutdown as closing the window.
 

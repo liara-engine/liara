@@ -98,3 +98,5 @@ add_test(NAME launcher_present COMMAND liara_launcher --frames 120)
 set_tests_properties(launcher_present PROPERTIES
         LABELS "gpu;display" TIMEOUT 30
         FAIL_REGULAR_EXPRESSION "\\[liara-renderer\\] (warning|error):")
+
+add_subdirectory(tests)

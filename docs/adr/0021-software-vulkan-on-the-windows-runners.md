@@ -8,7 +8,7 @@ sidebar:
 
 | Status   | Date       | Deciders |
 |----------|------------|----------|
-| Proposed | 2026-12-30 | Antoine  |
+| Accepted | 2026-12-31 | Antoine  |
 
 ## Context
 

@@ -120,5 +120,135 @@ class OracleTest(TemporaryDirectoryTest):
                 compose.Oracle(path).self_test()
 
 
+PROVIDES = compose.Oracle(ORACLE).provides
+
+BASE = {
+    "launcher": {"0.2.1": "0.3.0"},
+    "core": {"0.2.4": "0.2.1", "0.3.0": "0.3.0"},
+    "platform": {"0.1.0": "0.3.0"},
+    "renderer": {"0.1.2": "0.2.1", "0.2.0": "0.3.0"},
+}
+
+
+def catalog(latest: str = "0.3.0", **versions) -> compose.Catalog:
+    """BASE, with the components named replaced. An ABI is a version or a tuple of them."""
+    table = {key: {version: abi if isinstance(abi, tuple) else (abi,) for version, abi in entries.items()}
+             for key, entries in {**BASE, **versions}.items()}
+    abis = {"0.2.5", "0.3.0", latest} | {abi for entries in table.values() for declared in entries.values()
+                                         for abi in declared}
+    modules = [compose.module_component(f"liara-{key}") for key in table if key != "launcher"]
+    return compose.Catalog(latest, tuple(abis), (compose.LAUNCHER, *modules), table)
+
+
+def solve(known: compose.Catalog, unpublished=(), local=None, **request) -> compose.Resolution:
+    return compose.resolve(compose.Request(**request), known, PROVIDES,
+                           lambda component, version: (component.key, version) not in unpublished, local)
+
+
+def picked(resolution: compose.Resolution) -> dict:
+    return {entry.key: entry.version for entry in resolution.entries}
+
+
+def statuses(resolution: compose.Resolution) -> dict:
+    return {entry.key: entry.status for entry in resolution.entries}
+
+
+class Resolver(TemporaryDirectoryTest):
+    def test_latest_abi_by_default(self):
+        found = solve(catalog())
+        self.assertTrue(found.ok)
+        self.assertEqual((found.target_abi, found.target_origin), ("0.3.0", "latest"))
+        self.assertEqual(picked(found), {"launcher": "0.2.1", "core": "0.3.0", "platform": "0.1.0",
+                                         "renderer": "0.2.0"})
+
+    def test_newest_compatible_version_wins(self):
+        found = solve(catalog(core={"0.3.0": "0.3.0", "0.3.1": "0.3.0", "0.4.0": "0.4.0"}))
+        self.assertEqual(picked(found)["core"], "0.3.1")
+
+    def test_given_version_is_kept_and_refused(self):
+        found = solve(catalog(), modules={"renderer": "0.1.2"}, launcher_version="0.2.1")
+        self.assertFalse(found.ok)
+        self.assertEqual(picked(found)["renderer"], "0.1.2")
+        self.assertEqual(statuses(found), {"launcher": "ok", "core": "ok", "platform": "ok",
+                                           "renderer": "incompatible"})
+
+    def test_given_launcher_sets_the_target(self):
+        found = solve(catalog("0.4.0"), launcher_version="0.2.1")
+        self.assertTrue(found.ok)
+        self.assertEqual((found.target_abi, found.target_origin), ("0.3.0", "launcher"))
+
+    def test_given_modules_set_the_target(self):
+        found = solve(catalog("0.4.0"), modules={"core": "0.3.0"})
+        self.assertTrue(found.ok)
+        self.assertEqual((found.target_abi, found.target_origin), ("0.3.0", "modules"))
+
+    def test_given_abi(self):
+        found = solve(catalog("0.4.0"), abi="0.3.0")
+        self.assertTrue(found.ok)
+        self.assertEqual(found.target_origin, "given")
+
+    def test_older_launcher_when_a_module_is_late(self):
+        found = solve(catalog("0.3.1", launcher={"0.2.0": "0.3.0", "0.2.1": "0.3.1"}))
+        self.assertTrue(found.ok)
+        self.assertEqual(picked(found)["launcher"], "0.2.0")
+
+    def test_late_module_fails_and_suggests(self):
+        found = solve(catalog("0.4.0", core={"0.3.0": "0.3.0", "0.4.0": "0.4.0"}))
+        self.assertFalse(found.ok)
+        self.assertEqual(statuses(found), {"launcher": "missing", "core": "ok", "platform": "incompatible",
+                                           "renderer": "incompatible"})
+        self.assertEqual((picked(found)["core"], picked(found)["platform"]), ("0.4.0", "0.1.0"))
+        self.assertEqual(found.suggested_abi, "0.3.0")
+
+    def test_no_suggestion_when_versions_were_given(self):
+        found = solve(catalog("0.4.0", core={"0.3.0": "0.3.0", "0.4.0": "0.4.0"}), abi="0.4.0")
+        self.assertFalse(found.ok)
+        self.assertIsNone(found.suggested_abi)
+
+    def test_younger_module_is_left_out(self):
+        found = solve(catalog("0.4.0", assets={"0.1.0": "0.4.0"}), abi="0.3.0")
+        self.assertTrue(found.ok)
+        self.assertEqual(statuses(found)["assets"], "left-out")
+        self.assertTrue(found.entries[-1].note)
+
+    def test_unreleased_module_is_left_out(self):
+        found = solve(catalog(assets={}))
+        self.assertTrue(found.ok)
+        self.assertEqual((statuses(found)["assets"], picked(found)["assets"]), ("left-out", None))
+        self.assertTrue(found.entries[-1].note)
+
+    def test_module_without_any_archive_is_missing(self):
+        found = solve(catalog(), unpublished={("platform", "0.1.0")})
+        self.assertFalse(found.ok)
+        self.assertEqual(statuses(found)["platform"], "missing")
+
+    def test_unpublished_version_is_skipped_with_a_note(self):
+        found = solve(catalog(core={"0.3.0": "0.3.0", "0.3.1": "0.3.0"}), unpublished={("core", "0.3.1")})
+        self.assertEqual(picked(found)["core"], "0.3.0")
+        self.assertEqual(len(found.notes), 1)
+        self.assertIn("0.3.1", found.notes[0])
+
+    def test_local_launcher(self):
+        local = compose.LocalLauncher(Path("/x"), "0.2.0", "0.3.0")
+        found = solve(catalog("0.4.0", launcher={}), local=local)
+        self.assertTrue(found.ok)
+        self.assertEqual((picked(found)["launcher"], found.target_abi), ("0.2.0", "0.3.0"))
+
+    def test_any_declared_abi_is_enough(self):
+        found = solve(catalog(core={"0.3.0": "0.3.0", "0.5.0": ("0.3.0", "1.0.0")}))
+        self.assertEqual(picked(found)["core"], "0.5.0")
+
+    def test_errors(self):
+        for code, unpublished, request in (
+                ("unknown-version", (), {"modules": {"core": "0.9.9"}}),
+                ("unknown-version", (), {"launcher_version": "0.9.9"}),
+                ("unknown-version", (), {"abi": "0.9.9"}),
+                ("not-published", {("core", "0.3.0")}, {"modules": {"core": "0.3.0"}}),
+                ("not-published", {("launcher", "0.2.1")}, {"launcher_version": "0.2.1"}),
+                ("conflicting-request", (), {"abi": "0.2.5", "launcher_version": "0.2.1"})):
+            with self.subTest(code, **request), self.assertFails(code):
+                solve(catalog(), unpublished, **request)
+
+
 if __name__ == "__main__":
     unittest.main()

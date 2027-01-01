@@ -5,8 +5,8 @@ raise ComposeError, and everything else is in the values returned.
 """
 import re
 import subprocess
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 
 ORACLE_TIMEOUT_SECONDS = 10
@@ -124,3 +124,201 @@ class Oracle:
         if pair not in self._known:
             self._known.update(self.verdicts([pair]))
         return self._known[pair] in ("EXACT", "COMPATIBLE")
+
+
+# --- Choosing the versions ---------------------------------------------------
+@dataclass(frozen=True)
+class Request:
+    """What the caller asks for. Anything left out is chosen by `resolve`."""
+
+    abi: str | None = None
+    modules: Mapping[str, str] = field(default_factory=dict)
+    launcher_version: str | None = None
+    launcher_path: Path | None = None
+    toolchain: str = "clang"
+    name: str | None = None
+    dry_run: bool = False
+    smoke: bool = True
+
+
+@dataclass(frozen=True)
+class LocalLauncher:
+    path: Path
+    version: str
+    abi: str
+
+
+@dataclass(frozen=True)
+class Catalog:
+    """What the manifests declare. `components` starts with the launcher, and `versions` is indexed by key."""
+
+    latest_abi: str
+    abis: tuple[str, ...]
+    components: tuple[Component, ...]
+    versions: Mapping[str, Mapping[str, tuple[str, ...]]]
+
+
+@dataclass(frozen=True)
+class Entry:
+    """One line of the verdict. `status` is ok, incompatible, missing or left-out."""
+
+    key: str
+    version: str | None
+    abis: tuple[str, ...]
+    status: str
+    note: str = ""
+
+
+@dataclass(frozen=True)
+class Resolution:
+    """A set of versions and its verdict. `target_origin` is given, launcher, modules or latest."""
+
+    target_abi: str
+    target_origin: str
+    entries: tuple[Entry, ...]
+    notes: tuple[str, ...]
+    suggested_abi: str | None
+
+    @property
+    def ok(self) -> bool:
+        return all(entry.status in ("ok", "left-out") for entry in self.entries)
+
+
+class _Resolver:
+    def __init__(self, request: Request, catalog: Catalog, provides: Callable[[str, str], bool],
+                 is_published: Callable[[Component, str], bool], local: LocalLauncher | None):
+        self._request = request
+        self._catalog = catalog
+        self._provides = provides
+        self._is_published = is_published
+        self._local = local
+
+    def run(self) -> Resolution:
+        self._check_request()
+        target, origin = self._target()
+        found = self._solve(target, origin)
+        if found.ok or origin != "latest":
+            return found
+
+        older = [abi for abi in self._catalog.abis if version_key(abi) < version_key(target)]
+        for abi in sorted(older, key=version_key, reverse=True):
+            if self._solve(abi, "given").ok:
+                return Resolution(found.target_abi, origin, found.entries, found.notes, abi)
+        return found
+
+    def _check_request(self) -> None:
+        given = dict(self._request.modules)
+        if self._request.launcher_version is not None:
+            given[LAUNCHER.key] = self._request.launcher_version
+        components = {component.key: component for component in self._catalog.components}
+        for key, version in given.items():
+            if version not in self._catalog.versions[key]:
+                raise ComposeError("unknown-version", f"{key} {version} is not in the manifest of "
+                                   f"{components[key].repo}.", component=key, version=version)
+            if not self._is_published(components[key], version):
+                raise ComposeError("not-published", f"{key} {version} has no {self._request.toolchain} archive in its "
+                                   "release.", component=key, version=version)
+        if self._request.abi is not None and self._request.abi not in self._catalog.abis:
+            raise ComposeError("unknown-version", f"ABI {self._request.abi} is not in the manifest of "
+                               "liara-interfaces.", component="abi", version=self._request.abi)
+
+    def _given_launcher(self) -> Entry | None:
+        if self._local is not None:
+            return Entry(LAUNCHER.key, self._local.version, (self._local.abi,), "ok", f"local: {self._local.path}")
+        version = self._request.launcher_version
+        if version is not None:
+            return Entry(LAUNCHER.key, version, self._catalog.versions[LAUNCHER.key][version], "ok")
+        return None
+
+    def _target(self) -> tuple[str, str]:
+        launcher = self._given_launcher()
+        if self._request.abi is not None:
+            if launcher is not None and self._provided_by(self._request.abi, launcher.abis) is None:
+                raise ComposeError("conflicting-request", f"Launcher {launcher.version} was built for ABI "
+                                   f"{', '.join(launcher.abis)}, which ABI {self._request.abi} does not provide.")
+            return self._request.abi, "given"
+        if launcher is not None:
+            return max(launcher.abis, key=version_key), "launcher"
+        if self._request.modules:
+            declared = [abi for key, version in self._request.modules.items()
+                        for abi in self._catalog.versions[key][version]]
+            return max(declared, key=version_key), "modules"
+        return self._catalog.latest_abi, "latest"
+
+    def _provided_by(self, abi: str, required: Iterable[str]) -> str | None:
+        """The newest of `required` that `abi` provides."""
+        return next((candidate for candidate in sorted(required, key=version_key, reverse=True)
+                     if self._provides(abi, candidate)), None)
+
+    def _newest_first(self, key: str) -> list[tuple[str, tuple[str, ...]]]:
+        return sorted(self._catalog.versions[key].items(), key=lambda item: version_key(item[0]), reverse=True)
+
+    def _solve(self, target: str, origin: str) -> Resolution:
+        """Tries the launchers from the newest to the oldest, and reports on the newest when none gives a full set."""
+        notes: dict[str, None] = {}
+        first = None
+        for launcher, required in self._launchers(target, notes):
+            modules = [self._module(component, target, required, notes) for component in self._catalog.components
+                       if component != LAUNCHER]
+            found = Resolution(target, origin, (launcher, *modules), tuple(notes), None)
+            if found.ok:
+                return found
+            first = first or found
+        return first
+
+    def _launchers(self, target: str, notes: dict[str, None]):
+        """Yields each possible launcher, with the ABI it requires of the modules."""
+        given = self._given_launcher()
+        if given is not None:
+            yield given, self._provided_by(target, given.abis)
+            return
+
+        found = False
+        for version, abis in self._newest_first(LAUNCHER.key):
+            required = self._provided_by(target, abis)
+            if required is not None and self._has_archive(LAUNCHER, version, notes):
+                found = True
+                yield Entry(LAUNCHER.key, version, abis, "ok"), required
+        if not found:
+            yield Entry(LAUNCHER.key, None, (), "missing", f"no published launcher for ABI {target}"), target
+
+    def _module(self, component: Component, target: str, required: str, notes: dict[str, None]) -> Entry:
+        key = component.key
+        refusal = f"does not provide ABI {required}"
+        given = self._request.modules.get(key)
+        if given is not None:
+            abis = self._catalog.versions[key][given]
+            if any(self._provides(abi, required) for abi in abis):
+                return Entry(key, given, abis, "ok")
+            return Entry(key, given, abis, "incompatible", refusal)
+
+        candidates = self._newest_first(key)
+        compatible = [(version, abis) for version, abis in candidates
+                      if any(self._provides(abi, required) for abi in abis)]
+        for version, abis in compatible:
+            if self._has_archive(component, version, notes):
+                return Entry(key, version, abis, "ok")
+
+        if not candidates:
+            return Entry(key, None, (), "left-out", "never released")
+        if not compatible and all(version_key(abi) > version_key(target) for _, abis in candidates for abi in abis):
+            return Entry(key, None, (), "left-out", f"did not exist yet at ABI {target}")
+        for version, abis in candidates:
+            if (version, abis) not in compatible and self._is_published(component, version):
+                return Entry(key, version, abis, "incompatible", refusal)
+        return Entry(key, None, (), "missing", "no published version")
+
+    def _has_archive(self, component: Component, version: str, notes: dict[str, None]) -> bool:
+        if self._is_published(component, version):
+            return True
+        notes[f"{component.key} {version} was skipped: its release has no {self._request.toolchain} archive."] = None
+        return False
+
+
+def resolve(request: Request, catalog: Catalog, provides: Callable[[str, str], bool],
+            is_published: Callable[[Component, str], bool], local: LocalLauncher | None = None) -> Resolution:
+    """Chooses a version for everything `request` leaves open, and checks the ones it gives.
+
+    The launcher sets the requirement, as it does when it runs: each module's ABI has to provide the launcher's.
+    """
+    return _Resolver(request, catalog, provides, is_published, local).run()

@@ -13,4 +13,4 @@ The host owns the loop because the host is the only participant that knows every
 
 The core's entire loop surface is therefore `liara_core_update(core, delta_time)` and `liara_core_get_render_packet()`. There is no run mode to select and no callback to register, which is what makes a headless test or an editor stepping one frame at a time ordinary rather than a special mode.
 
-Until v0.1 the core also exposed `liara_core_set_run_mode()`, `liara_core_run()` and `liara_core_stop()`, which let it own the loop and call back into the launcher. They were an artifact of the bootstrapping phase, when there was no launcher yet but the core still had to be exercised, and they were removed on the way to ABI 1.0.0.
+Until v0.1 the core also exposed `liara_core_set_run_mode()`, `liara_core_run()` and `liara_core_stop()`, which let it own the loop and call back into the launcher. They were an artifact of the bootstrapping phase, when there was no launcher yet but the core still had to be exercised, and they were removed on the way to ABI 0.3.0.

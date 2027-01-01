@@ -3,6 +3,8 @@
   "separate-pull-requests": true,
   "packages": {
     ".": {
+      "bump-minor-pre-major": true,
+      "bump-patch-for-minor-pre-major": true,
       "package-name": "liara",
       "release-type": "simple",
       "include-component-in-tag": false,
@@ -21,11 +23,15 @@
       ]
     },
     "schemas": {
+      "bump-minor-pre-major": true,
+      "bump-patch-for-minor-pre-major": true,
       "package-name": "schemas",
       "release-type": "simple",
       "include-component-in-tag": true
     },
     "launcher": {
+      "bump-minor-pre-major": true,
+      "bump-patch-for-minor-pre-major": true,
       "package-name": "launcher",
       "release-type": "simple",
       "include-component-in-tag": true

@@ -52,15 +52,15 @@ Four things follow.
 
 ## Version numbers
 
-**A milestone name is not a version number, and from v0.1 they deliberately differ.** "v0.4" names a milestone on this page. The meta repository shipping it is at 4.x.y. The shift is one level: a milestone's minor is a repository's major.
+**A milestone name is not a version number.** "v0.4" names a milestone on this page. What it ships is a set of repositories, each at a version of its own: v0.1 ships ABI 0.3.0 with `liara-platform` 0.1.0. Which versions go together is recorded in the manifests.
 
-**Everything at 0.x belongs to Phase 0.** From v0.1 onward, a repository's first breaking change takes it to 1.0.0, and each breaking change after that increments the major normally. The meta repository therefore tracks the milestones exactly: Phase 0 was 0.x, v0.1 is 1.x, v0.2 is 2.x. Which module versions go with a given meta release is recorded in the manifests, as it always was.
+**Every repository stays on 0.x until its contract is stable.** Until then a breaking change raises the minor, and a feature or a fix raises the patch. Each repository gets to 1.0.0 by a deliberate release, which [v1.0](./v1-0/) plans for the API freeze. A breaking commit alone does not produce it.
 
-**Two digits were the reason.** Staying on 0.x until the project's own v1.0 was the original plan, and it left only the minor and the patch to express everything that happens to a contract that breaks on purpose. That is one field too few.
+**The opposite was the plan for a while.** From the end of Phase 0, a repository's first breaking change was to land on 1.0.0. That would have put a 1.0.0 on an ABI able to draw one triangle, with 2.0.0 following at v0.2. [ADR 0022](../adr/0022-staying-on-0x-until-the-contract-is-stable/) records the reversal and what it costs.
 
-**The ABI tends to follow the same rhythm**, because a milestone needing a breaking change to the contract is what moves both. ABI 4.x.y beside milestone v0.4 reads well, and keeping that correspondence where it falls out naturally is worth a little care. It is not worth twisting a release for: a milestone that needs no breaking change to the contract leaves the ABI where it is, and the correspondence slips. That is the right outcome, since a version describes what happened to the contract rather than which milestone was open at the time.
+**The ABI moves with the milestones, most of the time.** v0.2 replaces the render packet, so it is expected to ship ABI 0.4.0. A milestone that needs no breaking change leaves the minor where it is, since a version describes what happened to the contract rather than which milestone was open at the time.
 
-**Modules drift more, and that is expected.** They break less often than the contract does, so their majors fall behind. A module's major says what happened to that module and nothing else. One manual intervention is anticipated: a module still at 0.x when the project reaches v1.0 will probably be moved to 1.0.0 by hand, because 0.x advertises an instability a shipped engine contradicts — unless the module is young enough that 0.x is still telling the truth.
+**Modules drift, and that is expected.** They break less often than the contract does, so their minors fall behind. A module's version says what happened to that module and nothing else. At v1.0 a module young enough for 0.x to be telling the truth may stay there.
 
 **`docs-shared` and `.github` follow none of this.** They version on their own cycles, dissociated from the milestones entirely: infrastructure consumed by CI and the documentation pipeline, with no ABI and no milestone. `.github` sitting at 2.x while the engine is at v0.1 means only that it has had two breaking changes of its own.
 

@@ -63,7 +63,7 @@ BREAKING CHANGE: liara_render_packet gains a field between
 copy of the old layout has to be rebuilt.
 ```
 
-For a module that exposes an interface, which is most of them, that combination is what makes release-please bump the major version. It is also the only thing that will: a behavioral change behind an unchanged signature produces no ABI diff, so nothing detects it automatically and the footer is the whole mechanism.
+For a module that exposes an interface, which is most of them, that combination is what makes release-please bump the minor version, or the major one from 1.0.0. It is also the only thing that will: a behavioral change behind an unchanged signature produces no ABI diff, so nothing detects it automatically and the footer is the whole mechanism.
 
 ### Validation
 
@@ -77,9 +77,9 @@ Each repository configures release-please in `release-please-config.json`, with 
 
 Release cycles are independent. Nothing synchronizes versions between modules, and nothing is meant to.
 
-During Phase 0 every repository ran with `bump-minor-pre-major` and `bump-patch-for-minor-pre-major` on, which shifts both levels down: a breaking change bumped the minor and a feature bumped the patch. That is the normal pre-1.0 reading of semver, and it is what kept every repository inside 0.x for the whole bootstrap.
+Every repository that follows the milestones runs with `bump-minor-pre-major` and `bump-patch-for-minor-pre-major` on, which shifts both levels down while the major is 0: a breaking change bumps the minor, a feature bumps the patch, and so does a fix. From 0.2.5, a `feat!` gives 0.3.0 and a `feat` gives 0.2.6. In a repository that releases several packages, each package's entry carries both options.
 
-From v0.1 those two options are off, because the policy in [Version numbers](../../roadmap/#version-numbers) asks for the opposite: a repository's first breaking change after Phase 0 takes it to 1.0.0. With the options still on, that same commit would produce 0.3.0 instead. Turning them off is what makes `feat!` mean `1.0.0`, `feat` mean a minor bump and `fix` mean a patch bump, which is plain semver and what every repository does from here on.
+That is what keeps them on 0.x, as [Version numbers](../../roadmap/#version-numbers) asks. The two options stop having any effect at 1.0.0, which is reached through a commit carrying a `Release-As: 1.0.0` footer.
 
 The 0.0.x lockstep rule of [ADR 0005](../../adr/0005-version-encoding-and-compatibility/) stays load-bearing for as long as any repository sits at 0.0.x, which today is `liara-platform` alone.
 
@@ -87,7 +87,7 @@ Each module's configuration also carries `extra-files`, so the release commit re
 
 ### Pre-releases
 
-From v0.2, a repository can release alphas of its next version, `2.0.0-alpha.1` then `2.0.0-alpha.2`, and make breaking changes between them without raising the major each time. [ADR 0020](../../adr/0020-pre-releases-between-two-abi-versions/) gives the rules they follow; this is how release-please is told.
+From v0.2, a repository can release alphas of its next version, `0.4.0-alpha.1` then `0.4.0-alpha.2`, and make breaking changes between them without raising the minor each time. [ADR 0020](../../adr/0020-pre-releases-between-two-abi-versions/) gives the rules they follow; this is how release-please is told.
 
 One commit enters the phase, by changing the package's entry in `release-please-config.json`:
 
@@ -99,7 +99,7 @@ One commit enters the phase, by changing the package's entry in `release-please-
 
 The same commit removes the `extra-files` entry that writes `$.metadata.latest`, since `latest` stays on the last final version. The manifest check fails if an alpha ends up there.
 
-One commit leaves it, by setting `prerelease` to `false` and restoring that entry. The release pull request then proposes the final version. If nothing releasable has landed since the last alpha, that commit carries a `Release-As: 2.0.0` footer, without which no release pull request opens.
+One commit leaves it, by setting `prerelease` to `false` and restoring that entry. The release pull request then proposes the final version. If nothing releasable has landed since the last alpha, that commit carries a `Release-As: 0.4.0` footer, without which no release pull request opens.
 
 An alpha is published by merging the release pull request, like any version, so leaving that pull request open costs nothing. Cutting one is worth it when something needs a released set, and an alpha of the ABI is only usable once the modules have been released against it. Before a module's alpha is released, the `dev` row of its `manifest.json` names the exact ABI alpha it is built against.
 

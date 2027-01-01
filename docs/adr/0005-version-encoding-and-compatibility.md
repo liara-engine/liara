@@ -20,6 +20,10 @@ sidebar:
 [ADR 0020](../0020-pre-releases-between-two-abi-versions/) adds one, applied before the four below: an alpha is compatible with itself and nothing else. Its number travels beside the version word, which keeps its three components.
 :::
 
+:::note[Versions below 1.0.0 have a rule of their own]
+[ADR 0022](../0022-staying-on-0x-until-the-contract-is-stable/) adds one between rules 3 and 4: while the major is 0, the minors must be equal and the provided patch must be at or above the required one. Rule 4 applies from 1.0.0.
+:::
+
 ## Context
 
 Modules version independently and have to agree at their boundary. Two things needed deciding: how a version is written down in the ABI, and what "compatible" means when two of them differ.

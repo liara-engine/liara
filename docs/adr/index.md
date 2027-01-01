@@ -47,5 +47,6 @@ Every record opens with a table giving its status, its date, and who decided. St
 | [0019](./0019-the-renderer-recreates-its-swapchain/)      | The renderer recreates its own swapchain                    | Accepted |
 | [0020](./0020-pre-releases-between-two-abi-versions/)     | Pre-releases between two ABI versions                       | Accepted |
 | [0021](./0021-software-vulkan-on-the-windows-runners/)    | Software Vulkan on the Windows runners                      | Accepted |
+| [0022](./0022-staying-on-0x-until-the-contract-is-stable/)| Staying on 0.x until the contract is stable                 | Accepted |
 
 New tooling requires a record of its own, which is what [The inventory](../tooling/#the-inventory) states. The bootstrapping exemption that used to stand beside that rule expired when [Phase 0](../roadmap/phase-0/) closed, so the rule now has no exception.

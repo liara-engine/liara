@@ -3,12 +3,27 @@
 This is the logic of `liara.py compose`. It neither prints nor exits, so that another front end can drive it: failures
 raise ComposeError, and everything else is in the values returned.
 """
+import hashlib
+import http.client
+import io
+import json
+import os
 import re
+import shutil
 import subprocess
+import tarfile
+import urllib.error
+import urllib.request
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+RAW = "https://raw.githubusercontent.com/liara-engine"
+RELEASES = "https://github.com/liara-engine"
+INTERFACES_REPO = "liara-interfaces"
+ORACLE_NAME = "liara_abi_oracle"
+
+DOWNLOAD_TIMEOUT_SECONDS = 30
 ORACLE_TIMEOUT_SECONDS = 10
 
 VERSION_PATTERN = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:-alpha\.([1-9]\d*))?", re.ASCII)
@@ -322,3 +337,131 @@ def resolve(request: Request, catalog: Catalog, provides: Callable[[str, str], b
     The launcher sets the requirement, as it does when it runs: each module's ABI has to provide the launcher's.
     """
     return _Resolver(request, catalog, provides, is_published, local).run()
+
+
+# --- Downloads and archives --------------------------------------------------
+Fetch = Callable[[str], bytes | None]
+
+
+def http_fetch(url: str) -> bytes | None:
+    """The content of a URL, or None if it does not exist."""
+    request = urllib.request.Request(url, headers={"User-Agent": "liara-compose"})
+    try:
+        with urllib.request.urlopen(request, timeout=DOWNLOAD_TIMEOUT_SECONDS) as response:
+            return response.read()
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return None
+        raise ComposeError("network", f"Could not download {url}: HTTP {error.code}.", url=url) from error
+    except (OSError, http.client.HTTPException) as error:
+        reason = getattr(error, "reason", None) or error or type(error).__name__
+        raise ComposeError("network", f"Could not download {url}: {reason}.", url=url) from error
+
+
+class Store:
+    """The published releases, seen through a cache directory. Archives are checked against their release's hashes."""
+
+    def __init__(self, cache: Path, toolchain: str, fetch: Fetch):
+        self._cache = cache
+        self._toolchain = toolchain
+        self._fetch = fetch
+        self._checksums: dict[tuple[Component, str], dict[str, str]] = {}
+
+    def manifest(self, repo: str) -> dict:
+        """The manifest on `main`, so that a correction made after a release is taken into account."""
+        content = self._fetch(f"{RAW}/{repo}/main/manifest.json")
+        if content is None:
+            raise ComposeError("bad-manifest", f"{repo} has no manifest.json on its main branch.", repo=repo)
+        try:
+            manifest = json.loads(content)
+        except ValueError as error:
+            raise ComposeError("bad-manifest", f"The manifest of {repo} is not valid JSON.", repo=repo) from error
+        check_manifest(manifest, repo)
+        return manifest
+
+    def is_published(self, component: Component, version: str) -> bool:
+        return component.archive(version, self._toolchain) in self._release_checksums(component, version)
+
+    def archive(self, component: Component, version: str) -> tuple[Path, str]:
+        """The path of an archive in the cache, and its SHA-256. A damaged file is downloaded again."""
+        name = component.archive(version, self._toolchain)
+        expected = self._release_checksums(component, version).get(name)
+        path = self._cache / name
+        if expected is not None and path.is_file() and _sha256(path.read_bytes()) == expected:
+            return path, expected
+
+        content = self._fetch(self._asset_url(component.repo, component.tag(version), name)) if expected else None
+        if content is None:
+            raise ComposeError("not-published", f"{name} is not in the release of {component.key} {version}.",
+                               component=component.key, version=version)
+        if _sha256(content) != expected:
+            raise ComposeError("bad-checksum", f"{name} does not match the hash its release gives.", archive=name)
+        _write_atomically(path, content)
+        return path, expected
+
+    def oracle(self, abi: str) -> Oracle:
+        """The oracle released with an ABI version. Its release gives no hash, so its self-test is the check."""
+        path = self._cache / f"{ORACLE_NAME}-{abi}"
+        if not path.is_file():
+            content = self._fetch(self._asset_url(INTERFACES_REPO, f"v{abi}", ORACLE_NAME))
+            if content is None:
+                raise ComposeError("not-published", f"The release of ABI {abi} has no {ORACLE_NAME}.", version=abi)
+            _write_atomically(path, content, lambda written: Oracle(written).self_test())
+        return Oracle(path)
+
+    def _release_checksums(self, component: Component, version: str) -> dict[str, str]:
+        known = component, version
+        if known not in self._checksums:
+            content = self._fetch(self._asset_url(component.repo, component.tag(version),
+                                                  component.checksums(version)))
+            lines = (line.split() for line in (content or b"").decode(errors="replace").splitlines())
+            self._checksums[known] = {fields[1].removeprefix("*"): fields[0] for fields in lines if len(fields) == 2}
+        return self._checksums[known]
+
+    @staticmethod
+    def _asset_url(repo: str, tag: str, name: str) -> str:
+        return f"{RELEASES}/{repo}/releases/download/{tag}/{name}"
+
+
+def _sha256(content: bytes) -> str:
+    return hashlib.sha256(content).hexdigest()
+
+
+def _write_atomically(path: Path, content: bytes, check: Callable[[Path], None] = lambda written: None) -> None:
+    """Writes an executable file that appears under its final name only once it is complete and `check` accepts it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_name(f"{path.name}.{os.getpid()}.partial")
+    try:
+        partial.write_bytes(content)
+        partial.chmod(0o755)
+        check(partial)
+        os.replace(partial, path)
+    finally:
+        partial.unlink(missing_ok=True)
+
+
+def _decompress(archive: Path) -> bytes:
+    try:
+        from compression import zstd
+    except ImportError:  # Python older than 3.14
+        if shutil.which("zstd") is None:
+            raise ComposeError("missing-tool", "Reading a release archive takes Python 3.14 or the zstd command.",
+                               tool="zstd") from None
+        result = subprocess.run(["zstd", "-dcq", str(archive)], capture_output=True)
+        if result.returncode != 0:
+            raise ComposeError("bad-archive", f"{archive.name} is not a zstd archive.", archive=archive.name) from None
+        return result.stdout
+    try:
+        return zstd.decompress(archive.read_bytes())
+    except zstd.ZstdError as error:
+        raise ComposeError("bad-archive", f"{archive.name} is not a zstd archive.", archive=archive.name) from error
+
+
+def extract(archive: Path, destination: Path) -> None:
+    """Unpacks a .tar.zst. Anything that would land or point outside `destination` is refused."""
+    try:
+        with tarfile.open(fileobj=io.BytesIO(_decompress(archive))) as content:
+            content.extractall(destination, filter="data")
+    except (tarfile.TarError, OSError) as error:
+        raise ComposeError("bad-archive", f"{archive.name} could not be unpacked: {error}",
+                           archive=archive.name) from error

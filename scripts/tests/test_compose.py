@@ -1,13 +1,17 @@
 """Tests of the composition tool. CTest runs them as `test_compose`, and gives them the oracle of the workspace."""
+import http.client
 import os
 import sys
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import compose  # noqa: E402
+from fake_releases import FakeReleases, pack  # noqa: E402
 
 if "LIARA_ABI_ORACLE" not in os.environ:
     sys.exit("LIARA_ABI_ORACLE is not set. Run these tests through CTest: ./scripts/liara.sh test --label unit")
@@ -248,6 +252,131 @@ class Resolver(TemporaryDirectoryTest):
                 ("conflicting-request", (), {"abi": "0.2.5", "launcher_version": "0.2.1"})):
             with self.subTest(code, **request), self.assertFails(code):
                 solve(catalog(), unpublished, **request)
+
+
+CORE = compose.module_component("liara-core")
+
+
+class Downloads(TemporaryDirectoryTest):
+    def setUp(self):
+        super().setUp()
+        self.releases = FakeReleases()
+        self.releases.add_module("core", "0.3.0", "0.3.0")
+        self.releases.add_oracle("0.3.0", ORACLE.read_bytes())
+        self.cache = self.directory / "cache"
+        self.store = self.new_store()
+
+    def new_store(self, toolchain: str = "clang") -> compose.Store:
+        return compose.Store(self.cache, toolchain, self.releases)
+
+    def cached_files(self) -> list[Path]:
+        return [path for path in self.cache.rglob("*") if path.is_file()]
+
+    def test_archive_is_downloaded_once(self):
+        path, digest = self.store.archive(CORE, "0.3.0")
+        self.assertEqual(self.new_store().archive(CORE, "0.3.0"), (path, digest))
+        self.assertEqual(len(self.releases.archives_requested()), 1)
+        self.assertEqual(path.name, "liara-core-0.3.0-linux-clang-shared.tar.zst")
+
+    def test_damaged_cache_is_downloaded_again(self):
+        path, _ = self.store.archive(CORE, "0.3.0")
+        content = path.read_bytes()
+        path.write_bytes(content[:10])
+        again, _ = self.store.archive(CORE, "0.3.0")
+        self.assertEqual(again.read_bytes(), content)
+        self.assertEqual(len(self.releases.archives_requested()), 2)
+
+    def test_wrong_hash(self):
+        name = CORE.archive("0.3.0", "clang")
+        self.releases.files[self.releases.url(CORE, "0.3.0", name)] = b"something else"
+        with self.assertFails("bad-checksum"):
+            self.store.archive(CORE, "0.3.0")
+        self.assertEqual(self.cached_files(), [])
+
+    def test_archive_listed_but_absent(self):
+        del self.releases.files[self.releases.url(CORE, "0.3.0", CORE.archive("0.3.0", "clang"))]
+        with self.assertFails("not-published"):
+            self.store.archive(CORE, "0.3.0")
+
+    def test_no_checksums_means_not_published(self):
+        self.assertTrue(self.store.is_published(CORE, "0.3.0"))
+        self.assertFalse(self.store.is_published(CORE, "0.2.1"))
+
+    def test_archive_absent_from_checksums(self):
+        self.assertFalse(self.new_store("gcc").is_published(CORE, "0.3.0"))
+
+    def test_oracle_is_cached_and_executable(self):
+        self.assertTrue(self.store.oracle("0.3.0").provides("0.3.1", "0.3.0"))
+        self.assertTrue(self.new_store().oracle("0.3.0").provides("0.3.1", "0.3.0"))
+        self.assertEqual(len(self.releases.requests), 1)
+
+    def test_broken_oracle_is_not_kept(self):
+        self.releases.add_oracle("0.3.0", b"#!/bin/sh\nexit 1\n")
+        with self.assertFails("oracle-failed"):
+            self.store.oracle("0.3.0")
+        self.assertEqual(self.cached_files(), [])
+
+    def test_missing_oracle(self):
+        with self.assertFails("not-published"):
+            self.store.oracle("0.2.0")
+
+    def test_missing_or_unreadable_manifest(self):
+        self.releases.files[f"{compose.RAW}/liara-broken/main/manifest.json"] = b"<html>"
+        for repo in ("liara-nothing", "liara-broken"):
+            with self.subTest(repo), self.assertFails("bad-manifest"):
+                self.store.manifest(repo)
+
+
+class Extraction(TemporaryDirectoryTest):
+    def extract(self, members: dict) -> Path:
+        archive = self.directory / "archive.tar.zst"
+        archive.write_bytes(pack(members))
+        destination = self.directory / "out"
+        destination.mkdir(exist_ok=True)
+        compose.extract(archive, destination)
+        return destination
+
+    def test_extract_keeps_symlinks(self):
+        out = self.extract({"./lib/libliara_core.so": "libliara_core.so.0", "./lib/libliara_core.so.0": b"core"})
+        self.assertEqual(os.readlink(out / "lib/libliara_core.so"), "libliara_core.so.0")
+        self.assertEqual((out / "lib/libliara_core.so").read_bytes(), b"core")
+
+    def test_extract_refuses_to_leave_the_directory(self):
+        for members in ({"../evil": b"x"}, {"./lib/libevil.so": "/etc/passwd"}, {"./lib/libevil.so": "../../evil"}):
+            with self.subTest(members), self.assertFails("bad-archive"):
+                self.extract(members)
+        self.assertFalse((self.directory / "evil").exists())
+
+    def test_extract_refuses_what_is_not_an_archive(self):
+        archive = self.directory / "archive.tar.zst"
+        archive.write_bytes(b"not an archive")
+        with self.assertFails("bad-archive"):
+            compose.extract(archive, self.directory)
+
+
+class HttpFetch(TemporaryDirectoryTest):
+    URL = "https://example.invalid/file"
+
+    def fetch(self, error):
+        with mock.patch("urllib.request.urlopen", side_effect=error):
+            return compose.http_fetch(self.URL)
+
+    def test_a_404_is_an_absence(self):
+        self.assertIsNone(self.fetch(urllib.error.HTTPError(self.URL, 404, "Not Found", None, None)))
+
+    def test_other_failures_name_the_url(self):
+        for error in (urllib.error.HTTPError(self.URL, 500, "Oops", None, None), urllib.error.URLError("no route"),
+                      TimeoutError(), ConnectionResetError()):
+            with self.subTest(repr(error)):
+                with self.assertFails("network") as caught:
+                    self.fetch(error)
+                self.assertIn(self.URL, caught.exception.message)
+
+    def test_an_interrupted_body_is_a_network_failure(self):
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.side_effect = http.client.IncompleteRead(b"x", 10)
+        with mock.patch("urllib.request.urlopen", return_value=response), self.assertFails("network"):
+            compose.http_fetch(self.URL)
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@ sidebar:
 Modules version independently, so "does core 0.3.0 still work against renderer 0.2.0?" has to be run to be answered. `./scripts/liara.sh compose` downloads the released binaries of the modules, puts them beside a launcher, and runs it once. Nothing is compiled. It works on Linux x86-64 only, and refuses any other host.
 
 :::note
-No launcher release carries a binary yet, as of launcher 0.2.0. Until one does, `compose` needs a launcher built on your machine, which `--launcher` takes.
+Launcher releases carry a binary from 0.2.1 on ([ADR 0023](../../adr/0023-the-launcher-is-released-as-a-runtime-binary/)). To use an older launcher, build it and pass it with `--launcher`.
 :::
 
 ## Three ways to call it

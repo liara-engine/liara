@@ -83,6 +83,11 @@ set_target_properties(liara_launcher PROPERTIES
         CXX_STANDARD_REQUIRED ON
         CXX_EXTENSIONS        OFF)
 
+# A release publishes the launcher built with a -runtime preset (ADR 0023). `liara.sh compose` puts it beside the
+# released modules, which it finds through its $ORIGIN runpath.
+include(GNUInstallDirs)
+install(TARGETS liara_launcher RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT launcher-runtime)
+
 add_test(NAME launcher_smoke COMMAND liara_launcher --smoke)
 set_tests_properties(launcher_smoke PROPERTIES LABELS "integration" TIMEOUT 30)
 

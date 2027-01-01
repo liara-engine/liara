@@ -11,6 +11,11 @@ jobs:
       contents: write
       pull-requests: write
 
+    outputs:
+      launcher_release_created: ${{ steps.release.outputs['launcher--release_created'] }}
+      launcher_version: ${{ steps.release.outputs['launcher--version'] }}
+      launcher_tag_name: ${{ steps.release.outputs['launcher--tag_name'] }}
+
     steps:
       - uses: googleapis/release-please-action@v5
         id: release
@@ -18,3 +23,23 @@ jobs:
           token: ${{ secrets.ORG_RELEASE_PLEASE_TOKEN }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+
+  # The launcher is the only package of this repository with a binary to publish. It is built with the -runtime presets,
+  # so that `liara.sh compose` can run it against released modules.
+  launcher-artifacts:
+    needs: release-please
+    if: ${{ needs.release-please.outputs.launcher_release_created == 'true' }}
+    permissions:
+      contents: write
+    uses: liara-engine/.github/.github/workflows/reusable-release-artifacts.yml@v2
+    with:
+      module: liara
+      artifact: launcher
+      version: ${{ needs.release-please.outputs.launcher_version }}
+      tag_name: ${{ needs.release-please.outputs.launcher_tag_name }}
+      github-repo-version: v2
+      matrix: >-
+        [
+          {"name": "linux-clang-runtime", "os": "ubuntu-24.04", "configure": "linux-release-clang-runtime", "build": "linux-release-clang-runtime", "toolchain": "clang", "platform": "linux", "tc": "clang", "linkage": "runtime"},
+          {"name": "linux-gcc-runtime",   "os": "ubuntu-24.04", "configure": "linux-release-gcc-runtime",   "build": "linux-release-gcc-runtime",   "toolchain": "gcc",   "platform": "linux", "tc": "gcc",   "linkage": "runtime"}
+        ]

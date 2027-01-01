@@ -9,7 +9,7 @@ sidebar:
 
 Every local operation goes through `./scripts/liara.sh` on Linux and `.\scripts\liara.ps1` on Windows. Both are thin wrappers around `scripts/liara.py`, where the logic actually lives, so there is no platform-specific duplicate drifting out of step with the other.
 
-The subcommands are `verify`, `setup`, `build`, `test`, `launch`, `clean` and `check`.
+The subcommands are `verify`, `setup`, `build`, `test`, `launch`, `compose`, `clean` and `check`. All of them work on the workspace except `compose`, which assembles released binaries and has [a page of its own](../composition/).
 
 `launch` passes everything after `--` to the launcher, as in `./scripts/liara.sh launch -- --gpu 6800`. The launcher takes three options:
 

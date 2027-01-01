@@ -1,5 +1,7 @@
 """Tests of the composition tool. CTest runs them as `test_compose`, and gives them the oracle of the workspace."""
+import contextlib
 import http.client
+import io
 import json
 import os
 import sys
@@ -12,6 +14,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import compose  # noqa: E402
+import liara  # noqa: E402
 from fake_releases import LAUNCHER_SCRIPT, FakeReleases, pack  # noqa: E402
 
 if "LIARA_ABI_ORACLE" not in os.environ:
@@ -539,6 +542,95 @@ class Composition(TemporaryDirectoryTest):
         for path in (self.directory / "nothing", self.directory):
             with self.subTest(path), self.assertFails("launcher-not-found"):
                 compose.inspect_launcher(path)
+
+
+class Command(TemporaryDirectoryTest):
+    """`liara.py compose`, from its arguments to its output and exit code."""
+
+    def setUp(self):
+        super().setUp()
+        self.releases = latest_releases()
+        self.root = self.directory / "composed"
+
+    def run_command(self, *arguments: str, fetch=None) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch("compose.http_fetch", fetch or self.releases), \
+                mock.patch("liara.COMPOSED_DIR", self.root), \
+                mock.patch("sys.argv", ["liara.py", "compose", *arguments]), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                liara.main()
+                code = 0
+            except SystemExit as stop:
+                code = stop.code
+        return code, out.getvalue(), err.getvalue()
+
+    def late_abi(self) -> None:
+        self.releases.add_oracle("0.4.0", ORACLE.read_bytes())
+
+    @staticmethod
+    def no_network(url: str):
+        raise compose.ComposeError("network", f"Could not download {url}: no route.", url=url)
+
+    def test_json_success(self):
+        code, out, err = self.run_command("--json")
+        document = json.loads(out)
+        self.assertEqual((code, document["format_version"], document["status"]), (0, 1, "composed"))
+        self.assertIn("Fetching core 0.3.0", err)
+
+    def test_json_incompatible(self):
+        self.late_abi()
+        code, out, _ = self.run_command("--json")
+        document = json.loads(out)
+        self.assertEqual((code, document["status"], document["suggested_abi"]), (1, "incompatible", "0.3.0"))
+
+    def test_json_network_error(self):
+        code, out, _ = self.run_command("--json", fetch=self.no_network)
+        document = json.loads(out)
+        self.assertEqual((code, document["format_version"], document["status"]), (1, 1, "error"))
+        self.assertEqual(document["error"]["code"], "network")
+        self.assertIn(document["error"]["details"]["url"], document["error"]["message"])
+
+    def test_text_success(self):
+        code, out, _ = self.run_command()
+        self.assertEqual(code, 0)
+        self.assertEqual(out.splitlines()[-1].strip(), str(self.root / LATEST_NAME / "liara_launcher"))
+
+    def test_text_dry_run(self):
+        code, out, _ = self.run_command("--dry-run")
+        self.assertEqual(code, 0)
+        self.assertIn("Nothing was assembled", out)
+        self.assertFalse((self.root / LATEST_NAME).exists())
+
+    def test_text_incompatible(self):
+        self.late_abi()
+        code, out, _ = self.run_command()
+        self.assertEqual(code, 1)
+        for text in ("INCOMPATIBLE", "Nothing was assembled.", "compose --abi 0.3.0"):
+            self.assertIn(text, out)
+
+    def test_text_failed_smoke_shows_its_output(self):
+        self.releases.add_launcher("0.2.1", "0.3.0", "#!/bin/sh\necho refused by the launcher\nexit 1\n")
+        code, out, err = self.run_command()
+        self.assertEqual(code, 1)
+        self.assertIn("refused by the launcher", out)
+        self.assertIn(str(self.root / LATEST_NAME), out + err)
+
+    def test_text_error_has_no_traceback(self):
+        code, out, err = self.run_command(fetch=self.no_network)
+        self.assertEqual(code, 1)
+        self.assertIn("Could not download", err)
+        self.assertNotIn("Traceback", out + err)
+
+    def test_options_reach_the_request(self):
+        code, out, _ = self.run_command("--json", "--renderer", "0.1.2", "--launcher-version", "0.2.1")
+        renderer = json.loads(out)["components"][-1]
+        self.assertEqual((code, renderer["version"], renderer["status"]), (1, "0.1.2", "incompatible"))
+
+    def test_the_two_launcher_options_exclude_each_other(self):
+        code, _, err = self.run_command("--launcher", "x", "--launcher-version", "0.2.1")
+        self.assertEqual(code, 2)
+        self.assertIn("not allowed with", err)
 
 
 if __name__ == "__main__":

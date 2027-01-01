@@ -21,6 +21,8 @@ set_tests_properties(test_core_functions_cxx PROPERTIES LABELS "unit")
 
 A module is linked through its `Liara::` alias and never through the bare target name, so that a compiles against exactly what an external consumer would get. Because everything is registered with CTest, one `ctest` invocation runs every test across every module, locally and in CI alike.
 
+The composition tool does not use doctest, since it is written in Python: its tests are in `scripts/tests/`, use the `unittest` module of the standard library, and are registered as `test_compose` on Linux, where the tool runs.
+
 ## Categories
 
 Tests are classified with CTest labels rather than doctest tags, because the taxonomy has to cover tests that are not doctest executables at all: the C-only compilation test, the Zig and Rust cross-language tests, the launcher smoke test.

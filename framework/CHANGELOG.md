@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.3](https://github.com/liara-engine/liara/compare/framework-v0.1.2...framework-v0.1.3) (2027-01-01)
+
+
+### Features
+
+* abi prereleases ([#59](https://github.com/liara-engine/liara/issues/59)) ([07012b8](https://github.com/liara-engine/liara/commit/07012b824204f5266f9474abe9e97e26b071b03f))
+
 ## [0.1.2](https://github.com/liara-engine/liara/compare/framework-v0.1.1...framework-v0.1.2) (2026-11-22)
 
 

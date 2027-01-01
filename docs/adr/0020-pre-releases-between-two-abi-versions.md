@@ -12,6 +12,10 @@ sidebar:
 
 Extends [ADR 0005](../0005-version-encoding-and-compatibility/) with one rule and leaves its encoding alone.
 
+:::note[The version numbers below have moved]
+[ADR 0022](../0022-staying-on-0x-until-the-contract-is-stable/) keeps the ABI on 0.x. What this record calls 1.0.0, the ABI of v0.1, is 0.3.0, and the alphas it numbers 2.0.0-alpha.N are 0.4.0-alpha.N. The rules themselves are unchanged.
+:::
+
 ## Context
 
 A breaking change to `liara-interfaces` raises its major version on release. A milestone makes several of them, spread over weeks, so there have been two ways to live with that: release after each one and raise the major every time, or release nothing until the last one is in.

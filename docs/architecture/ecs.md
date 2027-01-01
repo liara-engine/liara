@@ -40,5 +40,5 @@ The cost is that the core builds a packet every tick, iterating the ECS and copy
 :::caution[The packet in the headers is an experiment]
 `liara_render_packet_t` as it stands today is v0.1's experiment: a list of views, each with a target, a viewport, a clear colour and drawables that reference meshes the host gave the renderer beforehand. It has no transform, no material and no camera, and nothing in it comes from an ECS. It was built close to the shape described above in order to try that shape in use before v0.2 designs the real one, from the ECS the views, lights, meshes and materials are extracted from.
 
-v0.2 replaces it wholesale rather than growing it. Its `struct_version` field, checked against `LIARA_RENDER_PACKET_VERSION`, covers every structure the packet reaches, and the real packet arrives with a new major version of the ABI.
+v0.2 replaces it wholesale rather than growing it. Its `struct_version` field, checked against `LIARA_RENDER_PACKET_VERSION`, covers every structure the packet reaches, and the real packet arrives with a breaking version of the ABI, expected to be 0.4.0.
 :::

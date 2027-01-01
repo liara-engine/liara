@@ -28,18 +28,28 @@ The machinery that composition needs leaves the launcher on the way. Module load
 
 The ECS (v0.2), asset loading (v0.3), lighting (v0.4), input beyond the window closing and audio (v0.5), several objects, frames whose content differs, configurable shaders, and anything resembling an editor.
 
+## Where it stands
+
+The pipeline works end to end on Linux and Windows. `liara-platform` opens the window and reports its events, its native handle, the shutdown request and the clock. `liara-renderer` creates the Vulkan device, draws the meshes the launcher uploaded, and recreates its swapchain when the window is resized ([ADR 0019](../../adr/0019-the-renderer-recreates-its-swapchain/)). The launcher loads and negotiates the modules through the framework, and advances the core on a fixed time step ([ADR 0018](../../adr/0018-a-fixed-time-step/)). CI presents 120 frames on Windows, on a software driver ([ADR 0021](../../adr/0021-software-vulkan-on-the-windows-runners/)), and resizing, minimizing and closing the window have been checked by hand there.
+
+Three things are left:
+
+- The [composition tool](#the-composition-tool), which is not started and needs module releases to compose.
+- The "Build hello triangle" page.
+- The releases: ABI 1.0.0, then the modules built against it, `liara-platform` having had none so far, and the manifests that record which versions go together.
+
 ## Definition of Done
 
-- [ ] The launcher builds and runs on Linux, under GCC and Clang.
-- [ ] The launcher builds and runs on Windows, under MSVC.
+- [x] The launcher builds and runs on Linux, under GCC and Clang.
+- [x] The launcher builds and runs on Windows, under MSVC.
 - [x] A window appears with a triangle in it.
-- [ ] The window closes and the application shuts down cleanly.
-- [ ] No Vulkan validation errors in debug builds.
-- [ ] Version negotiation between core and renderer is exercised: a mismatch is detected before anything is called, produces a clear error and refuses to proceed, with no crash and no silent mismatch. Under the `-runtime` presets the same check runs after symbol resolution rather than before the first call, and both paths reach the same verdict.
-- [ ] Tests pass on every platform.
+- [x] The window closes and the application shuts down cleanly.
+- [x] No Vulkan validation errors in debug builds.
+- [x] Version negotiation between core and renderer is exercised: a mismatch is detected before anything is called, produces a clear error and refuses to proceed, with no crash and no silent mismatch. Under the `-runtime` presets the same check runs after symbol resolution rather than before the first call, and both paths reach the same verdict.
+- [x] Tests pass on every platform.
 - [ ] The user documentation has a "Build hello triangle" page.
 - [ ] The compatibility record is updated.
-- [ ] The v1 manifest schema is retired: no manifest declares it, and a new one that did would not pass validation. Reading v1 stays, for old-tag rebuilds.
+- [x] The v1 manifest schema is retired: no manifest declares it, and a new one that did would not pass validation. Reading v1 stays, for old-tag rebuilds.
 - [ ] `liara-platform` exists, is released, and appears in it.
 - [x] Closing the window and sending SIGINT produce the same clean shutdown path.
 
@@ -92,12 +102,12 @@ In this form it is deliberately naive: a fixed list of modules, no discovery, no
 
 ### Out of scope
 
-Module discovery, meaning scanning a directory, reading a manifest and deciding what to load. Loading a module the launcher was not compiled to know about. Unload and reload at run time, which is code hot-reload and deferred indefinitely. Any policy beyond refusing `INCOMPATIBLE` and warning on `DEGRADED`.
+Module discovery, meaning scanning a directory, reading a manifest and deciding what to load. Loading a module the launcher was not compiled to know about. Unload and reload at run time, which is code hot-reload and deferred indefinitely. Any policy beyond refusing `INCOMPATIBLE`.
 
 ### Definition of Done
 
 - [x] Under the `-runtime` presets, the launcher links against `liara-interfaces` only, and the module libraries are resolved at load time.
-- [ ] Library names are correct on Linux and Windows, and defined in one place.
+- [x] Library names are correct on Linux and Windows, and defined in one place.
 - [x] A contrived ABI mismatch is detected after symbol resolution and refuses to proceed, with a message naming the module and both versions.
 - [x] A missing or unopenable library produces a clear error rather than a crash.
 - [x] The `-runtime` presets are exercised by CI on both platforms.

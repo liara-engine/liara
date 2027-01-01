@@ -34,7 +34,8 @@ LAUNCHER_FILE = "liara_launcher"
 RECORD_FILE = "composition.json"
 
 VERSION_PATTERN = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:-alpha\.([1-9]\d*))?", re.ASCII)
-NAME_PATTERN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*")
+# The length stays clear of the 255 bytes a file system allows.
+NAME_PATTERN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+-]{0,199}")
 
 
 class ComposeError(Exception):
@@ -322,14 +323,14 @@ class _Resolver:
             if self._has_archive(component, version, notes):
                 return Entry(key, version, abis, "ok")
 
-        if not candidates:
-            return Entry(key, None, (), "left-out", "never released")
+        if not any(self._is_published(component, version) for version, _ in candidates):
+            # A manifest names a version before its release exists, so this is what a new module looks like. If the
+            # launcher does need it, the smoke run says so.
+            return Entry(key, None, (), "left-out", f"no {self._request.toolchain} archive was ever released")
         if not compatible and all(version_key(abi) > version_key(target) for _, abis in candidates for abi in abis):
             return Entry(key, None, (), "left-out", f"did not exist yet at ABI {target}")
-        for version, abis in candidates:
-            if (version, abis) not in compatible and self._is_published(component, version):
-                return Entry(key, version, abis, "incompatible", refusal)
-        return Entry(key, None, (), "missing", "no published version")
+        version, abis = next(item for item in candidates if self._is_published(component, item[0]))
+        return Entry(key, version, abis, "incompatible", refusal)
 
     def _has_archive(self, component: Component, version: str, notes: dict[str, None]) -> bool:
         if self._is_published(component, version):
@@ -379,7 +380,7 @@ class Store:
         """The manifest on `main`, so that a correction made after a release is taken into account."""
         content = self._fetch(f"{RAW}/{repo}/main/manifest.json")
         if content is None:
-            raise ComposeError("bad-manifest", f"{repo} has no manifest.json on its main branch.", repo=repo)
+            raise ComposeError("no-manifest", f"{repo} has no manifest.json on its main branch.", repo=repo)
         try:
             manifest = json.loads(content)
         except ValueError as error:
@@ -410,11 +411,16 @@ class Store:
     def oracle(self, abi: str) -> Oracle:
         """The oracle released with an ABI version. Its release gives no hash, so its self-test is the check."""
         path = self._cache / f"{ORACLE_NAME}-{abi}"
-        if not path.is_file():
-            content = self._fetch(self._asset_url(INTERFACES_REPO, f"v{abi}", ORACLE_NAME))
-            if content is None:
-                raise ComposeError("not-published", f"The release of ABI {abi} has no {ORACLE_NAME}.", version=abi)
-            _write_atomically(path, content, lambda written: Oracle(written).self_test())
+        if path.is_file():
+            try:
+                Oracle(path).self_test()
+                return Oracle(path)
+            except ComposeError:
+                pass  # Damaged since it was cached: download it again.
+        content = self._fetch(self._asset_url(INTERFACES_REPO, f"v{abi}", ORACLE_NAME))
+        if content is None:
+            raise ComposeError("not-published", f"The release of ABI {abi} has no {ORACLE_NAME}.", version=abi)
+        _write_atomically(path, content, lambda written: Oracle(written).self_test())
         return Oracle(path)
 
     def _release_checksums(self, component: Component, version: str) -> dict[str, str]:
@@ -508,7 +514,11 @@ def inspect_launcher(path: Path) -> LocalLauncher:
 
     version = re.search(r"^Launcher version:\s+(\S+)", output, re.MULTILINE)
     abi = re.search(r"^ABI version:\s+(\S+)", output, re.MULTILINE)
-    if version is None or abi is None or "Modules linked at build time." in output:
+    if version is None or abi is None:
+        reason = (output.strip().splitlines() or ["it printed nothing"])[-1]
+        raise ComposeError("not-a-runtime-launcher", f"{path} did not start on its own, which a launcher built with a "
+                           f"-runtime preset does: {reason}", path=str(path), output=output)
+    if "Modules linked at build time." in output:
         raise ComposeError("not-a-runtime-launcher", f"{path} does not load its modules at run time. Build it with a "
                            "-runtime preset, such as linux-release-clang-runtime.", path=str(path), output=output)
     version_key(abi[1])
@@ -558,8 +568,15 @@ def compose(request: Request, module_repos: Sequence[str], root: Path, fetch: Fe
                            system=platform.system(), machine=platform.machine())
     if request.name is not None and NAME_PATTERN.fullmatch(request.name) is None:
         raise ComposeError("bad-name", f"'{request.name}' cannot name a composition: use letters, digits and _.+- "
-                           "only, starting with a letter, a digit or _.", name=request.name)
+                           "only, 200 at most, starting with a letter, a digit or _.", name=request.name)
+    try:
+        return _compose(request, module_repos, root, fetch, progress)
+    except OSError as error:
+        raise ComposeError("file-system", f"Could not compose into {root}: {error}", path=str(root)) from error
 
+
+def _compose(request: Request, module_repos: Sequence[str], root: Path, fetch: Fetch,
+             progress: Callable[[str], None]) -> Outcome:
     store = Store(root / ".cache", request.toolchain, fetch)
     progress("Reading the manifests")
     catalog = _read_catalog(store, module_repos)
@@ -581,9 +598,17 @@ def _read_catalog(store: Store, module_repos: Sequence[str]) -> Catalog:
         raise ComposeError("bad-manifest", f"The manifest of {INTERFACES_REPO} names no latest version.",
                            repo=INTERFACES_REPO)
     components = (LAUNCHER, *(module_component(repo) for repo in module_repos))
+    versions = {}
+    for component in components:
+        try:
+            versions[component.key] = read_versions(store.manifest(component.repo), component)
+        except ComposeError as error:
+            # A module listed before its repository has anything to release.
+            if error.code != "no-manifest" or component == LAUNCHER:
+                raise
+            versions[component.key] = {}
     return Catalog(latest, tuple(version for version in interfaces.get("versions", {}) if version != "dev"),
-                   components, {component.key: read_versions(store.manifest(component.repo), component)
-                                for component in components})
+                   components, versions)
 
 
 def _default_name(resolution: Resolution, local: LocalLauncher | None, toolchain: str) -> str:
@@ -598,7 +623,7 @@ def _default_name(resolution: Resolution, local: LocalLauncher | None, toolchain
 def _assemble(request: Request, catalog: Catalog, resolution: Resolution, local: LocalLauncher | None, store: Store,
               root: Path, progress: Callable[[str], None]) -> Outcome:
     final = root / (request.name or _default_name(resolution, local, request.toolchain))
-    if final.exists() and not (final / RECORD_FILE).is_file():
+    if os.path.lexists(final) and not (final / RECORD_FILE).is_file():
         raise ComposeError("not-a-composition", f"{final} exists and was not made by this tool. Remove it, or choose "
                            "another name.", path=str(final))
 

@@ -225,10 +225,19 @@ class Resolver(TemporaryDirectoryTest):
         self.assertEqual((statuses(found)["assets"], picked(found)["assets"]), ("left-out", None))
         self.assertTrue(found.entries[-1].note)
 
-    def test_module_without_any_archive_is_missing(self):
-        found = solve(catalog(), unpublished={("platform", "0.1.0")})
-        self.assertFalse(found.ok)
-        self.assertEqual(statuses(found)["platform"], "missing")
+    def test_module_declared_but_never_released_is_left_out(self):
+        # A manifest names a version before its release exists, so a new module starts in one of these states.
+        for abi in ("0.2.1", "0.3.0"):
+            with self.subTest(abi):
+                found = solve(catalog(assets={"0.0.0": abi}), unpublished={("assets", "0.0.0")})
+                self.assertTrue(found.ok)
+                self.assertEqual(statuses(found)["assets"], "left-out")
+                self.assertTrue(found.entries[-1].note)
+
+    def test_module_whose_compatible_version_is_unpublished_is_incompatible(self):
+        found = solve(catalog(), unpublished={("core", "0.3.0")})
+        self.assertEqual((statuses(found)["core"], picked(found)["core"]), ("incompatible", "0.2.4"))
+        self.assertIn("0.3.0", found.notes[0])
 
     def test_unpublished_version_is_skipped_with_a_note(self):
         found = solve(catalog(core={"0.3.0": "0.3.0", "0.3.1": "0.3.0"}), unpublished={("core", "0.3.1")})
@@ -320,14 +329,22 @@ class Downloads(TemporaryDirectoryTest):
             self.store.oracle("0.3.0")
         self.assertEqual(self.cached_files(), [])
 
+    def test_damaged_cached_oracle_is_downloaded_again(self):
+        self.store.oracle("0.3.0")
+        cached, = self.cached_files()
+        for content in (b"", ORACLE.read_bytes()[:5000]):
+            with self.subTest(len(content)):
+                cached.write_bytes(content)
+                self.assertTrue(self.store.oracle("0.3.0").provides("0.3.1", "0.3.0"))
+
     def test_missing_oracle(self):
         with self.assertFails("not-published"):
             self.store.oracle("0.2.0")
 
     def test_missing_or_unreadable_manifest(self):
         self.releases.files[f"{compose.RAW}/liara-broken/main/manifest.json"] = b"<html>"
-        for repo in ("liara-nothing", "liara-broken"):
-            with self.subTest(repo), self.assertFails("bad-manifest"):
+        for repo, code in (("liara-nothing", "no-manifest"), ("liara-broken", "bad-manifest")):
+            with self.subTest(repo), self.assertFails(code):
                 self.store.manifest(repo)
 
 
@@ -491,6 +508,29 @@ class Composition(TemporaryDirectoryTest):
                 self.compose(name=name)
         self.assertFalse(self.root.exists())
 
+    def test_refuses_a_name_too_long_for_a_directory(self):
+        with self.assertFails("bad-name"):
+            self.compose(name="x" * 300)
+        self.assertFalse(self.root.exists())
+
+    def test_refuses_a_dangling_symlink(self):
+        self.root.mkdir()
+        (self.root / "mine").symlink_to("nowhere")
+        with self.assertFails("not-a-composition"):
+            self.compose(name="mine")
+
+    def test_module_without_a_manifest_is_left_out(self):
+        outcome = compose.compose(compose.Request(), (*REPOS, "liara-assets"), self.root, self.releases)
+        self.assertEqual(outcome.status, "composed")
+        self.assertEqual(outcome.resolution.entries[-1].status, "left-out")
+
+    def test_the_manifests_that_cannot_be_missing(self):
+        for repo in ("liara", "liara-interfaces"):
+            releases = latest_releases()
+            del releases.files[f"{compose.RAW}/{repo}/main/manifest.json"]
+            with self.subTest(repo), self.assertFails("no-manifest"):
+                compose.compose(compose.Request(), REPOS, self.root, releases)
+
     def test_archive_without_its_library(self):
         self.releases.add_module("core", "0.3.0", "0.3.0", {"./manifest.json": b"{}"})
         with self.assertFails("bad-archive"):
@@ -537,6 +577,17 @@ class Composition(TemporaryDirectoryTest):
         for path in (silent, text):
             with self.subTest(path.name), self.assertFails("not-a-runtime-launcher"):
                 compose.inspect_launcher(path)
+
+    def test_inspect_says_why_a_launcher_did_not_start(self):
+        unstartable = self.launcher()
+        unstartable.chmod(0o644)
+        with self.assertFails("not-a-runtime-launcher") as caught:
+            compose.inspect_launcher(unstartable)
+        self.assertIn("Permission denied", caught.exception.message)
+
+        with self.assertFails("not-a-runtime-launcher") as caught:
+            compose.inspect_launcher(self.launcher("#!/bin/sh\necho version GLIBC_9.9 not found >&2\nexit 1\n"))
+        self.assertIn("GLIBC_9.9 not found", caught.exception.message)
 
     def test_inspect_missing_file(self):
         for path in (self.directory / "nothing", self.directory):
@@ -590,6 +641,25 @@ class Command(TemporaryDirectoryTest):
         self.assertEqual((code, document["format_version"], document["status"]), (1, 1, "error"))
         self.assertEqual(document["error"]["code"], "network")
         self.assertIn(document["error"]["details"]["url"], document["error"]["message"])
+
+    def test_json_file_system_error(self):
+        self.root.write_text("a file where the directory goes")
+        code, out, _ = self.run_command("--json")
+        document = json.loads(out)
+        self.assertEqual((code, document["error"]["code"]), (1, "file-system"))
+        self.assertIn(str(self.root), document["error"]["message"])
+
+    @unittest.skipIf(os.geteuid() == 0, "root writes anywhere")
+    def test_json_unwritable_directory_or_unreadable_launcher(self):
+        launcher = self.script(LAUNCHER_SCRIPT, "unreadable")
+        launcher.chmod(0)
+        self.root.mkdir()
+        self.addCleanup(self.root.chmod, 0o755)
+        for mode, arguments in ((0o755, ("--launcher", str(launcher))), (0o555, ("--name", "other"))):
+            self.root.chmod(mode)
+            with self.subTest(arguments):
+                code, out, _ = self.run_command("--json", *arguments)
+                self.assertEqual((code, json.loads(out)["error"]["code"]), (1, "file-system"))
 
     def test_text_success(self):
         code, out, _ = self.run_command()

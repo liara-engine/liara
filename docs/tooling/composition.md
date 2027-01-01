@@ -39,7 +39,7 @@ The launcher sets the requirement, as it does when it runs: the ABI of each modu
 
 The ABI to compose for is the one of `--abi`, otherwise the one of the launcher you give, otherwise the highest one among the modules you give, otherwise the latest. The command then takes the newest launcher for it, and for each module the newest version that launcher accepts. If a module has none, it tries the next older launcher.
 
-A version whose release has no archive for the chosen toolchain is skipped, and the command says so. A module whose first version came after the chosen ABI is left out of the set, with a note.
+A version whose release has no archive for the chosen toolchain is skipped, and the command says so. Two kinds of module are left out of the set, with a note: one whose first version came after the chosen ABI, and one that has never released an archive, such as a module that has just been started. If the launcher does need it, the run described below fails and says so.
 
 When the latest ABI has no complete set, which happens between its release and the releases of the modules, the command fails. It names what is missing, and the newest older ABI that has a complete set.
 

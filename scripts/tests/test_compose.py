@@ -1,5 +1,6 @@
 """Tests of the composition tool. CTest runs them as `test_compose`, and gives them the oracle of the workspace."""
 import http.client
+import json
 import os
 import sys
 import tempfile
@@ -11,7 +12,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import compose  # noqa: E402
-from fake_releases import FakeReleases, pack  # noqa: E402
+from fake_releases import LAUNCHER_SCRIPT, FakeReleases, pack  # noqa: E402
 
 if "LIARA_ABI_ORACLE" not in os.environ:
     sys.exit("LIARA_ABI_ORACLE is not set. Run these tests through CTest: ./scripts/liara.sh test --label unit")
@@ -377,6 +378,167 @@ class HttpFetch(TemporaryDirectoryTest):
         response.__enter__.return_value.read.side_effect = http.client.IncompleteRead(b"x", 10)
         with mock.patch("urllib.request.urlopen", return_value=response), self.assertFails("network"):
             compose.http_fetch(self.URL)
+
+
+REPOS = ("liara-core", "liara-platform", "liara-renderer")
+LATEST_NAME = "launcher-0.2.1_core-0.3.0_platform-0.1.0_renderer-0.2.0_clang"
+
+
+def latest_releases() -> FakeReleases:
+    """A complete set on ABI 0.3.0, the latest, and a renderer left on the previous one."""
+    releases = FakeReleases()
+    releases.add_oracle("0.2.5", b"")
+    releases.add_oracle("0.3.0", ORACLE.read_bytes())
+    releases.add_launcher("0.2.1", "0.3.0")
+    releases.add_module("core", "0.3.0", "0.3.0")
+    releases.add_module("platform", "0.1.0", "0.3.0")
+    releases.add_module("renderer", "0.1.2", "0.2.1")
+    releases.add_module("renderer", "0.2.0", "0.3.0")
+    return releases
+
+
+class Composition(TemporaryDirectoryTest):
+    def setUp(self):
+        super().setUp()
+        self.releases = latest_releases()
+        self.root = self.directory / "composed"
+
+    def compose(self, **request) -> compose.Outcome:
+        return compose.compose(compose.Request(**request), REPOS, self.root, self.releases)
+
+    def visible(self) -> list[str]:
+        """What the root holds, without the cache."""
+        return sorted(path.name for path in self.root.iterdir() if path.name != ".cache") if self.root.exists() else []
+
+    def launcher(self, script: str = LAUNCHER_SCRIPT, version: str = "0.2.0", abi: str = "0.3.0") -> Path:
+        return self.script(script.replace("{version}", version).replace("{abi}", abi), "my_launcher")
+
+    def test_composes_the_latest_set(self):
+        outcome = self.compose()
+        self.assertEqual(outcome.status, "composed")
+        self.assertEqual(outcome.path, self.root / LATEST_NAME)
+        self.assertEqual(self.visible(), [LATEST_NAME])
+        self.assertEqual(sorted(path.name for path in outcome.path.iterdir()), sorted(
+            ["composition.json", "liara_launcher"]
+            + [f"libliara_{key}.so{end}" for key, version in (("core", "0.3.0"), ("platform", "0.1.0"),
+                                                             ("renderer", "0.2.0"))
+               for end in ("", ".0", f".{version}")]))
+        self.assertTrue(os.access(outcome.path / "liara_launcher", os.X_OK))
+        self.assertEqual(os.readlink(outcome.path / "libliara_core.so"), "libliara_core.so.0")
+        self.assertEqual((outcome.path / "libliara_renderer.so").read_bytes(), b"renderer 0.2.0")
+        self.assertTrue(outcome.smoke.passed)
+
+    def test_the_record_is_the_json_document(self):
+        outcome = self.compose()
+        document = outcome.to_json()
+        self.assertEqual(json.loads((outcome.path / "composition.json").read_text()), document)
+        self.assertEqual({key: document[key] for key in ("format_version", "status", "target_abi", "target_origin",
+                                                         "toolchain", "notes", "suggested_abi", "path")},
+                         {"format_version": 1, "status": "composed", "target_abi": "0.3.0", "target_origin": "latest",
+                          "toolchain": "clang", "notes": [], "suggested_abi": None, "path": str(outcome.path)})
+        core = next(line for line in document["components"] if line["key"] == "core")
+        self.assertEqual((core["version"], core["abi"], core["status"], core["archive"]),
+                         ("0.3.0", ["0.3.0"], "ok", "liara-core-0.3.0-linux-clang-shared.tar.zst"))
+        self.assertRegex(core["sha256"], "^[0-9a-f]{64}$")
+
+    def test_incompatible_set_writes_nothing(self):
+        outcome = self.compose(modules={"renderer": "0.1.2"}, launcher_version="0.2.1")
+        self.assertEqual((outcome.status, outcome.path), ("incompatible", None))
+        self.assertEqual(self.visible(), [])
+        self.assertEqual(self.releases.archives_requested(), [])
+
+    def test_dry_run_writes_nothing(self):
+        outcome = self.compose(dry_run=True)
+        self.assertEqual((outcome.status, outcome.path), ("dry-run", None))
+        self.assertEqual(self.visible(), [])
+        self.assertEqual(self.releases.archives_requested(), [])
+
+    def test_failed_smoke_keeps_the_directory(self):
+        self.releases.add_launcher("0.2.1", "0.3.0", "#!/bin/sh\necho refused\nexit 1\n")
+        outcome = self.compose()
+        self.assertEqual((outcome.status, outcome.smoke.passed), ("smoke-failed", False))
+        self.assertIn("refused", outcome.smoke.output)
+        self.assertEqual(json.loads((outcome.path / "composition.json").read_text())["status"], "smoke-failed")
+
+    def test_no_smoke(self):
+        outcome = self.compose(smoke=False)
+        self.assertEqual((outcome.status, outcome.smoke), ("composed", None))
+
+    def test_recomposing_replaces(self):
+        stale = self.compose().path / "stale"
+        stale.touch()
+        self.assertEqual(self.compose().status, "composed")
+        self.assertFalse(stale.exists())
+        self.assertEqual(self.visible(), [LATEST_NAME])
+
+    def test_given_name(self):
+        self.assertEqual(self.compose(name="mine").path, self.root / "mine")
+
+    def test_refuses_a_directory_it_did_not_make(self):
+        kept = self.root / "mine" / "file"
+        kept.parent.mkdir(parents=True)
+        kept.write_text("kept")
+        with self.assertFails("not-a-composition"):
+            self.compose(name="mine")
+        self.assertEqual(kept.read_text(), "kept")
+
+    def test_refuses_bad_names(self):
+        for name in ("../x", "a/b", ".cache", "", "..", "/tmp/x"):
+            with self.subTest(name), self.assertFails("bad-name"):
+                self.compose(name=name)
+        self.assertFalse(self.root.exists())
+
+    def test_archive_without_its_library(self):
+        self.releases.add_module("core", "0.3.0", "0.3.0", {"./manifest.json": b"{}"})
+        with self.assertFails("bad-archive"):
+            self.compose()
+        self.assertEqual(self.visible(), [])
+
+    def test_runs_ignore_ld_library_path(self):
+        with mock.patch.dict(os.environ, {"LD_LIBRARY_PATH": "/somewhere"}):
+            outcome = self.compose(launcher_path=self.launcher())
+        self.assertIn("search path: []", outcome.smoke.output)
+
+    def test_local_launcher_is_copied(self):
+        outcome = self.compose(launcher_path=self.launcher())
+        self.assertEqual(outcome.path.name, "launcher-local_core-0.3.0_platform-0.1.0_renderer-0.2.0_clang")
+        self.assertEqual(outcome.status, "composed")
+        self.assertTrue((outcome.path / "liara_launcher").is_file())
+        self.assertFalse([url for url in self.releases.archives_requested() if "launcher" in url])
+
+    def test_unsupported_host(self):
+        for system, machine in (("Windows", "AMD64"), ("Linux", "aarch64")):
+            with self.subTest(system), mock.patch("platform.system", return_value=system), \
+                    mock.patch("platform.machine", return_value=machine), self.assertFails("unsupported-host"):
+                self.compose()
+
+    def test_inspect_reads_version_and_abi(self):
+        path = self.launcher()
+        self.assertEqual(compose.inspect_launcher(path), compose.LocalLauncher(path, "0.2.0", "0.3.0"))
+
+    def test_inspect_looks_at_the_launcher_alone(self):
+        (self.directory / "libliara_core.so").touch()
+        beside = '#!/bin/sh\n[ -e "$(dirname "$0")/libliara_core.so" ] && echo "ABI version: 9.9.9 (0x0)"\n'
+        self.assertEqual(compose.inspect_launcher(self.launcher(beside + LAUNCHER_SCRIPT)).abi, "0.3.0")
+
+    def test_inspect_refuses_linked_launcher(self):
+        linked = LAUNCHER_SCRIPT + 'echo "Modules linked at build time."\n'
+        linked = linked.replace("exit 1", "true")
+        with self.assertFails("not-a-runtime-launcher"):
+            compose.inspect_launcher(self.launcher(linked))
+
+    def test_inspect_refuses_what_cannot_start(self):
+        silent = self.launcher("#!/bin/sh\nexit 127\n")
+        text = self.directory / "notes.txt"
+        text.write_text("not a program")
+        for path in (silent, text):
+            with self.subTest(path.name), self.assertFails("not-a-runtime-launcher"):
+                compose.inspect_launcher(path)
+
+    def test_inspect_missing_file(self):
+        for path in (self.directory / "nothing", self.directory):
+            with self.subTest(path), self.assertFails("launcher-not-found"):
+                compose.inspect_launcher(path)
 
 
 if __name__ == "__main__":

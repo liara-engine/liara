@@ -8,13 +8,15 @@ import http.client
 import io
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
 import tarfile
+import tempfile
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -25,8 +27,14 @@ ORACLE_NAME = "liara_abi_oracle"
 
 DOWNLOAD_TIMEOUT_SECONDS = 30
 ORACLE_TIMEOUT_SECONDS = 10
+LAUNCHER_TIMEOUT_SECONDS = 30
+
+FORMAT_VERSION = 1
+LAUNCHER_FILE = "liara_launcher"
+RECORD_FILE = "composition.json"
 
 VERSION_PATTERN = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:-alpha\.([1-9]\d*))?", re.ASCII)
+NAME_PATTERN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*")
 
 
 class ComposeError(Exception):
@@ -465,3 +473,176 @@ def extract(archive: Path, destination: Path) -> None:
     except (tarfile.TarError, OSError) as error:
         raise ComposeError("bad-archive", f"{archive.name} could not be unpacked: {error}",
                            archive=archive.name) from error
+
+
+# --- Running a launcher ------------------------------------------------------
+@dataclass(frozen=True)
+class Smoke:
+    passed: bool
+    output: str
+
+
+def _run_launcher(launcher: Path) -> Smoke:
+    """Runs `launcher --smoke` against the modules beside it, and no others.
+
+    LD_LIBRARY_PATH is searched before the launcher's own $ORIGIN, so it would bring modules from elsewhere.
+    """
+    environment = {name: value for name, value in os.environ.items() if name != "LD_LIBRARY_PATH"}
+    try:
+        result = subprocess.run([str(launcher), "--smoke"], cwd=launcher.parent, env=environment,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+                                timeout=LAUNCHER_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        return Smoke(False, f"No answer after {LAUNCHER_TIMEOUT_SECONDS} seconds.")
+    except OSError as error:
+        return Smoke(False, str(error))
+    return Smoke(result.returncode == 0, result.stdout)
+
+
+def inspect_launcher(path: Path) -> LocalLauncher:
+    """Reads the version and the ABI of a local launcher, by running a copy of it with no module beside it."""
+    if not path.is_file():
+        raise ComposeError("launcher-not-found", f"There is no launcher at {path}.", path=str(path))
+    with tempfile.TemporaryDirectory(prefix="liara-compose-") as alone:
+        output = _run_launcher(Path(shutil.copy(path, Path(alone) / LAUNCHER_FILE))).output
+
+    version = re.search(r"^Launcher version:\s+(\S+)", output, re.MULTILINE)
+    abi = re.search(r"^ABI version:\s+(\S+)", output, re.MULTILINE)
+    if version is None or abi is None or "Modules linked at build time." in output:
+        raise ComposeError("not-a-runtime-launcher", f"{path} does not load its modules at run time. Build it with a "
+                           "-runtime preset, such as linux-release-clang-runtime.", path=str(path), output=output)
+    version_key(abi[1])
+    return LocalLauncher(path, version[1], abi[1])
+
+
+# --- Composing ---------------------------------------------------------------
+@dataclass(frozen=True)
+class Outcome:
+    """What came out of a request. `status` is composed, dry-run, incompatible or smoke-failed.
+
+    `archives` gives the file name and the SHA-256 of each archive used, by component key.
+    """
+
+    status: str
+    toolchain: str
+    resolution: Resolution
+    path: Path | None = None
+    smoke: Smoke | None = None
+    archives: Mapping[str, tuple[str, str]] = field(default_factory=dict)
+
+    def to_json(self) -> dict:
+        components = []
+        for entry in self.resolution.entries:
+            archive, sha256 = self.archives.get(entry.key, (None, None))
+            components.append({"key": entry.key, "version": entry.version, "abi": list(entry.abis),
+                               "status": entry.status, "note": entry.note, "archive": archive, "sha256": sha256})
+        return {
+            "format_version": FORMAT_VERSION,
+            "status": self.status,
+            "target_abi": self.resolution.target_abi,
+            "target_origin": self.resolution.target_origin,
+            "toolchain": self.toolchain,
+            "components": components,
+            "notes": list(self.resolution.notes),
+            "suggested_abi": self.resolution.suggested_abi,
+            "path": None if self.path is None else str(self.path),
+            "smoke": None if self.smoke is None else {"passed": self.smoke.passed, "output": self.smoke.output},
+        }
+
+
+def compose(request: Request, module_repos: Sequence[str], root: Path, fetch: Fetch = http_fetch,
+            progress: Callable[[str], None] = lambda message: None) -> Outcome:
+    """Chooses versions, checks them, and assembles them in a directory of `root` from which the launcher runs."""
+    if platform.system() != "Linux" or platform.machine() != "x86_64":
+        raise ComposeError("unsupported-host", "Composing released modules works on Linux x86-64 only for now.",
+                           system=platform.system(), machine=platform.machine())
+    if request.name is not None and NAME_PATTERN.fullmatch(request.name) is None:
+        raise ComposeError("bad-name", f"'{request.name}' cannot name a composition: use letters, digits and _.+- "
+                           "only, starting with a letter, a digit or _.", name=request.name)
+
+    store = Store(root / ".cache", request.toolchain, fetch)
+    progress("Reading the manifests")
+    catalog = _read_catalog(store, module_repos)
+    progress(f"Checking compatibility with the oracle of ABI {catalog.latest_abi}")
+    oracle = store.oracle(catalog.latest_abi)
+    local = None if request.launcher_path is None else inspect_launcher(request.launcher_path)
+    resolution = resolve(request, catalog, oracle.provides, store.is_published, local)
+    if not resolution.ok:
+        return Outcome("incompatible", request.toolchain, resolution)
+    if request.dry_run:
+        return Outcome("dry-run", request.toolchain, resolution)
+    return _assemble(request, catalog, resolution, local, store, root, progress)
+
+
+def _read_catalog(store: Store, module_repos: Sequence[str]) -> Catalog:
+    interfaces = store.manifest(INTERFACES_REPO)
+    latest = interfaces.get("metadata", {}).get("latest")
+    if latest is None:
+        raise ComposeError("bad-manifest", f"The manifest of {INTERFACES_REPO} names no latest version.",
+                           repo=INTERFACES_REPO)
+    components = (LAUNCHER, *(module_component(repo) for repo in module_repos))
+    return Catalog(latest, tuple(version for version in interfaces.get("versions", {}) if version != "dev"),
+                   components, {component.key: read_versions(store.manifest(component.repo), component)
+                                for component in components})
+
+
+def _default_name(resolution: Resolution, local: LocalLauncher | None, toolchain: str) -> str:
+    parts = []
+    for entry in resolution.entries:
+        if entry.status == "ok":
+            is_local = entry.key == LAUNCHER.key and local is not None
+            parts.append(f"{entry.key}-{'local' if is_local else entry.version}")
+    return "_".join([*parts, toolchain])
+
+
+def _assemble(request: Request, catalog: Catalog, resolution: Resolution, local: LocalLauncher | None, store: Store,
+              root: Path, progress: Callable[[str], None]) -> Outcome:
+    final = root / (request.name or _default_name(resolution, local, request.toolchain))
+    if final.exists() and not (final / RECORD_FILE).is_file():
+        raise ComposeError("not-a-composition", f"{final} exists and was not made by this tool. Remove it, or choose "
+                           "another name.", path=str(final))
+
+    versions = {entry.key: entry.version for entry in resolution.entries if entry.status == "ok"}
+    archives = {}
+    root.mkdir(parents=True, exist_ok=True)
+    # Inside root, so that the last step is a rename on one filesystem.
+    with tempfile.TemporaryDirectory(prefix=".composing-", dir=root) as temporary:
+        assembled = Path(temporary) / "set"
+        assembled.mkdir()
+        for component in catalog.components:
+            if component.key not in versions:
+                continue
+            if component == LAUNCHER and local is not None:
+                shutil.copy(local.path, assembled / LAUNCHER_FILE)
+                continue
+            progress(f"Fetching {component.key} {versions[component.key]}")
+            archive, sha256 = store.archive(component, versions[component.key])
+            archives[component.key] = archive.name, sha256
+            unpacked = Path(temporary) / component.key
+            extract(archive, unpacked)
+            _take_binaries(component, unpacked, assembled, archive.name)
+
+        smoke = None
+        if request.smoke:
+            progress("Running the launcher with --smoke")
+            smoke = _run_launcher(assembled / LAUNCHER_FILE)
+        status = "composed" if smoke is None or smoke.passed else "smoke-failed"
+        outcome = Outcome(status, request.toolchain, resolution, final, smoke, archives)
+        (assembled / RECORD_FILE).write_text(json.dumps(outcome.to_json(), indent=2) + "\n", encoding="utf-8")
+
+        if final.exists():
+            final.rename(Path(temporary) / "previous")
+        assembled.rename(final)
+    return outcome
+
+
+def _take_binaries(component: Component, unpacked: Path, assembled: Path, archive: str) -> None:
+    """Copies what runs out of an unpacked archive: the launcher, or a module's library and its symlinks."""
+    if component == LAUNCHER:
+        wanted, files = LAUNCHER_FILE, [unpacked / "bin" / LAUNCHER_FILE]
+    else:
+        wanted, files = f"libliara_{component.key}.so", sorted(unpacked.glob("lib/*.so*"))
+    if not (files and any(file.name == wanted and file.is_file() for file in files)):
+        raise ComposeError("bad-archive", f"{archive} does not contain {wanted}.", archive=archive)
+    for file in files:
+        shutil.copy2(file, assembled / file.name, follow_symlinks=False)

@@ -43,7 +43,7 @@
  *
  * @note This constant needs to be updated to constantly reflect the minimum ABI version required for this launcher.
  */
-constexpr uint32_t MIN_ABI_VERSION = LIARA_MAKE_VERSION_UNSAFE(0, 2, 0);
+constexpr uint32_t MIN_ABI_VERSION = LIARA_MAKE_VERSION_UNSAFE(0, 3, 0);
 constexpr liara_version_compat_t ABI_COMPAT = liara_version_provides(LIARA_ABI_VERSION, MIN_ABI_VERSION);
 static_assert(ABI_COMPAT == LIARA_VERSION_COMPAT_EXACT || ABI_COMPAT == LIARA_VERSION_COMPAT_COMPATIBLE,
               "Liara ABI version is too old for this launcher. Please update your Liara installation.");

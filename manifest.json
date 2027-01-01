@@ -20,7 +20,8 @@
     "0.2.1": {
       "note": "Reworked all documentation to use new astro-based docs site"
     },
-    "0.2.2": {}
+    "0.2.2": {},
+    "0.3.0": {}
   },
   "artifacts": {
     "launcher": {
@@ -34,7 +35,8 @@
         "0.0.1": "0.1.1",
         "0.1.0": "0.2.0",
         "0.1.1": "0.2.1",
-        "0.1.2": "0.2.1"
+        "0.1.2": "0.2.1",
+        "0.2.0": "0.3.0"
       }
     },
     "framework": {
@@ -43,16 +45,14 @@
       "release_please_package": "framework",
       "versions": {
         "dev": {
-          "abi": "0.2.1"
+          "abi": "0.3.0"
         },
-        "0.1.0": "0.2.1",
-        "0.1.1": {
-          "abi": "dev",
-          "note": "Needs the module function lists, which no ABI release contains yet"
-        },
-        "0.1.2": {
-          "abi": "dev",
-          "note": "Needs the module function lists, which no ABI release contains yet"
+        "0.1.0": "0.3.0",
+        "0.1.1": "0.3.0",
+        "0.1.2": "0.3.0",
+        "0.1.3": {
+          "abi": "0.3.0",
+          "note": "Handle module pre-releases"
         }
       }
     }

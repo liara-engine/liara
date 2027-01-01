@@ -26,7 +26,7 @@ And it is the **compatibility record**, in the sense that its `manifest.json` de
 | `framework/`    | The convenience layer above the C ABI: module loading, version negotiation, and what a host would otherwise rewrite                                                                   |
 | `launcher/`     | The host application: `main.cpp`, its `config.h.in`, its `CMakeLists.txt`                                                                                                             |
 | `scripts/`      | `liara.py`, the `liara.sh` and `liara.ps1` wrappers, and the `CMakeLists.txt` and `CMakePresets.json` templates the workspace is generated from                                       |
-| `schemas/`      | The JSON schemas for `manifest.json` and the modules registry, served over GitHub Pages so that a `$schema` URL resolves. The v1 manifest schema is deprecated and is retired in v0.1 |
+| `schemas/`      | The JSON schemas for `manifest.json` and the modules registry, served over GitHub Pages so that a `$schema` URL resolves. The v1 manifest schema is retired, and stays for old tags   |
 | `workspace/`    | Where `liara.sh setup` clones the module repositories. Not tracked                                                                                                                    |
 | `manifest.json` | This repository's own manifest, in v2 form, with an `artifacts` block declaring the launcher's ABI requirement separately from the repository's versions                              |
 

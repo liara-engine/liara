@@ -124,7 +124,7 @@ The root package lists the others in `exclude-paths`, so a change to the schemas
 
 Merging a release pull request triggers a workflow that builds the module and attaches binaries to the GitHub release, so a released version and a set of downloadable binaries are the same thing. It assembles the workspace exactly as the build matrix does, with `install` in place of `ctest`: an artifact produced by a different build from the one CI validated is an artifact nobody validated.
 
-Each module release publishes the compiled library for Linux under GCC, Linux under Clang and Windows under MSVC, in both static and shared form, along with the public headers, the `manifest.json` for that version, and a SHA-256 checksum file covering everything.
+Each module release publishes the compiled library for Linux under GCC, Linux under Clang and Windows under MSVC, in both static and shared form, along with the public headers, the `manifest.json` for that version, and a SHA-256 checksum file covering everything. A shared archive for Windows also holds the DLLs its module depends on, such as `SDL3.dll` for `liara-platform`, whose 0.1.0 archive is the exception.
 
 Names follow `liara-<module>-<version>-<platform>-<toolchain>-<linkage>.<ext>`, as in `liara-core-0.3.1-linux-clang-shared.tar.zst` or `liara-renderer-0.3.0-windows-msvc-static.zip`. A launcher release publishes an executable instead, for Linux only, and its linkage is `runtime`: `liara-launcher-0.2.1-linux-clang-runtime.tar.zst`. [ADR 0023](../../adr/0023-the-launcher-is-released-as-a-runtime-binary/) explains why.
 

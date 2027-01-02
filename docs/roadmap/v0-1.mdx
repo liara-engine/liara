@@ -34,10 +34,9 @@ The pipeline works end to end on Linux and Windows. `liara-platform` opens the w
 
 The [composition tool](#the-composition-tool) assembles the released launcher and modules into a directory that runs, without compiling anything.
 
-Two things are left:
+ABI 0.3.0 is released, and so are the modules built against it. Their manifests record which versions go together.
 
-- The "Build hello triangle" page.
-- The releases: ABI 0.3.0, then the modules built against it, `liara-platform` having had none so far, and the manifests that record which versions go together.
+One thing is left, the "Build hello triangle" page.
 
 ## Definition of Done
 
@@ -49,9 +48,9 @@ Two things are left:
 - [x] Version negotiation between core and renderer is exercised: a mismatch is detected before anything is called, produces a clear error and refuses to proceed, with no crash and no silent mismatch. Under the `-runtime` presets the same check runs after symbol resolution rather than before the first call, and both paths reach the same verdict.
 - [x] Tests pass on every platform.
 - [ ] The user documentation has a "Build hello triangle" page.
-- [ ] The compatibility record is updated.
+- [x] The compatibility record is updated.
 - [x] The v1 manifest schema is retired: no manifest declares it, and a new one that did would not pass validation. Reading v1 stays, for old-tag rebuilds.
-- [ ] `liara-platform` exists, is released, and appears in it.
+- [x] `liara-platform` exists, is released, and appears in it.
 - [x] Closing the window and sending SIGINT produce the same clean shutdown path.
 
 ---

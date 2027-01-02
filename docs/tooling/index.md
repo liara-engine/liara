@@ -35,6 +35,7 @@ Every tool the project uses, with the page that covers it.
 | Documentation search     | Pagefind, one index for the whole site                            | [Search][ds-search]                             |
 | Documentation hosting    | Cloudflare Workers with Static Assets                             | [CI and deployment][ds-ci]                      |
 | Scripts                  | Bash and Python                                                   | [Local workflow](./local-workflow/)             |
+| Composing releases       | `compose`, in Python                                              | [Composing released modules](./composition/)    |
 | JSON schema validation   | ajv-cli through Node, in CI and in the docs image                 | [CI](./ci/)                                     |
 | JSON manipulation in CI  | jq                                                                | [CI](./ci/)                                     |
 

@@ -15,3 +15,5 @@ book
 # The orchestrator clones the module repositories in here and generates the superbuild,
 # the presets and the merged vcpkg manifests beside them. None of it belongs to this repository.
 workspace/
+
+__pycache__/

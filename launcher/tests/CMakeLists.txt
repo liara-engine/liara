@@ -47,3 +47,14 @@ add_test(NAME launcher_refuses_abi_mismatch
             -DMODE=${LIARA_MODULE_LOADING}
             -P "${CMAKE_CURRENT_SOURCE_DIR}/ExpectAbiMismatch.cmake")
 set_tests_properties(launcher_refuses_abi_mismatch PROPERTIES LABELS "integration" TIMEOUT 30)
+
+# The composition tool is Python and belongs to no CMake project of its own. It runs on Linux only, and asks the oracle
+# the workspace has just built, so its tests follow the compatibility rule of the headers.
+if(NOT WIN32)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME test_compose
+            COMMAND "${Python3_EXECUTABLE}" -m unittest discover -s "${LiaraLauncher_SOURCE_DIR}/../scripts/tests" -v)
+    set_tests_properties(test_compose PROPERTIES
+            LABELS "unit" TIMEOUT 120
+            ENVIRONMENT "LIARA_ABI_ORACLE=$<TARGET_FILE:liara_abi_oracle>;PYTHONDONTWRITEBYTECODE=1")
+endif()

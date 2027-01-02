@@ -12,8 +12,12 @@ import hashlib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+import compose
+
 # --- Configuration -----------------------------------------------------------
 MODULES = ["liara-interfaces", "liara-core", "liara-platform", "liara-renderer"]
+# Where `compose` puts the sets it assembles, and its cache.
+COMPOSED_DIR = Path(__file__).resolve().parent.parent / "workspace" / "composed"
 # The line in CMakePresets.json.template that the per-module cache variables are generated over.
 PRESET_MODULE_FLAGS_PLACEHOLDER = '"__LIARA_MODULE_FLAGS__": "GENERATED",'
 PRESET_LINUX_TRIPLET = '        "VCPKG_TARGET_TRIPLET": "x64-linux"'
@@ -579,6 +583,91 @@ def do_launch(args):
     ok("Liara Engine exited successfully.")
 
 
+def composable_modules():
+    """The modules a composed set can hold: all of them, except the headers."""
+    return [module for module in MODULES if module != compose.INTERFACES_REPO]
+
+
+def do_compose(args):
+    keys = [compose.module_component(module).key for module in composable_modules()]
+    given = {key: getattr(args, f"module_{key}") for key in keys}
+    request = compose.Request(
+        abi=args.abi,
+        modules={key: version for key, version in given.items() if version is not None},
+        launcher_version=args.launcher_version,
+        launcher_path=Path(args.launcher).expanduser().absolute() if args.launcher is not None else None,
+        toolchain=args.toolchain,
+        name=args.name,
+        update=args.update,
+        ignore_compatibility=args.ignore_compatibility,
+        dry_run=args.dry_run,
+        smoke=not args.no_smoke)
+
+    # With --json, stdout holds the document and nothing else.
+    progress_stream = sys.stderr if args.json else sys.stdout
+    try:
+        outcome = compose.compose(request, composable_modules(), COMPOSED_DIR, fetch=compose.http_fetch,
+                                  progress=lambda message: print(f"  {message}...", file=progress_stream))
+    except compose.ComposeError as error:
+        if not args.json:
+            fatal(error.message)
+        print(json.dumps({"format_version": compose.FORMAT_VERSION, "status": "error",
+                          "error": {"code": error.code, "message": error.message, "details": error.details}}, indent=2))
+        sys.exit(1)
+
+    if args.json:
+        print(json.dumps(outcome.to_json(), indent=2))
+    else:
+        print_composition(outcome, args.update)
+    if outcome.status not in ("composed", "up-to-date", "dry-run"):
+        sys.exit(1)
+
+
+def print_composition(outcome, updated=None):
+    """The verdict on each component, the notes, then what was assembled. The last line of a success is a path.
+
+    `updated` is the name of the set that was to be updated, if any.
+    """
+    resolution = outcome.resolution
+    origins = {"given": "given", "launcher": "from the launcher", "modules": "from the modules given",
+               "latest": "latest", "update": "from the update"}
+    info(f"ABI {resolution.target_abi} ({origins[resolution.target_origin]})")
+    for entry in resolution.entries:
+        color = {"ok": Term.GREEN, "left-out": Term.YELLOW, "overridden": Term.YELLOW}.get(entry.status, Term.RED)
+        abis = f"ABI {', '.join(entry.abis)}" if entry.abis else ""
+        status = entry.status.upper().replace("-", " ")
+        before = (outcome.updated_from or {}).get(entry.key, entry.version)
+        remarks = [f"was {before}"] if before != entry.version else []
+        remarks += [entry.note] if entry.note else []
+        note = f" ({', '.join(remarks)})" if remarks else ""
+        print(f"  {entry.key:<10}{entry.version or '-':<10}{abis:<14}{color}{status}{Term.RESET}{note}")
+    for note in resolution.notes:
+        warn(note)
+
+    print()
+    if outcome.status == "incompatible":
+        hint = ""
+        if resolution.suggested_abi is not None:
+            hint = f" ABI {resolution.suggested_abi} has a complete set: compose --abi {resolution.suggested_abi}"
+        print(f"Nothing was assembled.{hint}")
+    elif outcome.status == "up-to-date":
+        ok("Already up to date. Nothing was changed.")
+    elif outcome.status == "dry-run":
+        verdict = "Incompatible according to the manifests." if resolution.overridden else "Compatible."
+        print(f"{verdict} Nothing was assembled, as asked by --dry-run.")
+    elif outcome.status == "smoke-failed":
+        print(outcome.smoke.output)
+        if outcome.path is None:
+            print(f"The launcher refused the updated set. {updated} was not changed.")
+        else:
+            print(f"The launcher refused this set. It was kept in {outcome.path}")
+    else:
+        if outcome.smoke and resolution.overridden:
+            print(outcome.smoke.output)
+        ok("The launcher loaded and accepted every module." if outcome.smoke else "Assembled without a smoke run.")
+        print(f"  {outcome.path / compose.LAUNCHER_FILE}")
+
+
 def do_clean(args):
     script_dir = Path(__file__).resolve().parent
     workspace = script_dir.parent / "workspace"
@@ -792,6 +881,31 @@ def main():
     launch_parser.add_argument("launcher_args", nargs=argparse.REMAINDER,
                                help="Arguments for the launcher, after --. Example: launch -- --gpu 6800")
 
+    # Sub-command: compose
+    compose_parser = subparsers.add_parser("compose",
+        help="Assemble a runnable set of released modules, without compiling anything",
+        description="Assemble a launcher and released modules into workspace/composed/. With no version given, the set "
+                    "is the newest one for the latest ABI.")
+    compose_parser.add_argument("--abi", metavar="X.Y.Z", help="Compose for this ABI version instead of the latest")
+    for module in composable_modules():
+        key = compose.module_component(module).key
+        compose_parser.add_argument(f"--{key}", dest=f"module_{key}", metavar="X.Y.Z", help=f"Version of {module}")
+    launcher_group = compose_parser.add_mutually_exclusive_group()
+    launcher_group.add_argument("--launcher-version", metavar="X.Y.Z", help="Version of the released launcher")
+    launcher_group.add_argument("--launcher", metavar="PATH",
+                                help="Use this launcher, built with a -runtime preset, instead of a released one")
+    compose_parser.add_argument("--toolchain", choices=["clang", "gcc"],
+                                help="Compiler the archives were built with. Default: clang")
+    compose_parser.add_argument("--name", help="Name of the directory. Default: the versions in the set")
+    compose_parser.add_argument("--update", metavar="NAME",
+                                help="Bring an existing set to the newest versions that do not break its ABI")
+    compose_parser.add_argument("--ignore-compatibility", action="store_true",
+                                help="Assemble the set even if the manifests call it incompatible, and let the "
+                                     "launcher decide")
+    compose_parser.add_argument("--dry-run", action="store_true", help="Stop after the verdict")
+    compose_parser.add_argument("--no-smoke", action="store_true", help="Do not run the launcher on the result")
+    compose_parser.add_argument("--json", action="store_true", help="Print one JSON document, and progress on stderr")
+
     # Sub-command: clean
     clean_parser = subparsers.add_parser("clean", help="Clean build artifacts")
     clean_parser.add_argument("--preset", help="Override CMake build preset for cleaning")
@@ -817,6 +931,8 @@ def main():
         do_test(args)
     elif args.command == "launch":
         do_launch(args)
+    elif args.command == "compose":
+        do_compose(args)
     elif args.command == "clean":
         do_clean(args)
     elif args.command == "check":

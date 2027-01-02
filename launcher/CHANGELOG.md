@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.1](https://github.com/liara-engine/liara/compare/launcher-v0.2.0...launcher-v0.2.1) (2027-01-02)
+
+
+### Features
+
+* composition tool ([#69](https://github.com/liara-engine/liara/issues/69)) ([62aef1b](https://github.com/liara-engine/liara/commit/62aef1b28eb5bd8b5e0ea8c903daca8b72df348b))
+* **launcher:** publish a runtime binary with each release ([#71](https://github.com/liara-engine/liara/issues/71)) ([f19a867](https://github.com/liara-engine/liara/commit/f19a867522dcbda2a4e65f3887404833c87b11e6))
+
 ## [0.2.0](https://github.com/liara-engine/liara/compare/launcher-v0.1.2...launcher-v0.2.0) (2027-01-01)
 
 

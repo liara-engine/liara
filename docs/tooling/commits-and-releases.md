@@ -126,7 +126,9 @@ Merging a release pull request triggers a workflow that builds the module and at
 
 Each module release publishes the compiled library for Linux under GCC, Linux under Clang and Windows under MSVC, in both static and shared form, along with the public headers, the `manifest.json` for that version, and a SHA-256 checksum file covering everything.
 
-Names follow `liara-<module>-<version>-<platform>-<toolchain>-<linkage>.<ext>`, as in `liara-core-0.3.1-linux-clang-shared.tar.zst` or `liara-renderer-0.3.0-windows-msvc-static.zip`. The convention is stable because the composition tooling parses it, which makes any change to it a breaking change for that tooling.
+Names follow `liara-<module>-<version>-<platform>-<toolchain>-<linkage>.<ext>`, as in `liara-core-0.3.1-linux-clang-shared.tar.zst` or `liara-renderer-0.3.0-windows-msvc-static.zip`. A launcher release publishes an executable instead, for Linux only, and its linkage is `runtime`: `liara-launcher-0.2.1-linux-clang-runtime.tar.zst`. [ADR 0023](../../adr/0023-the-launcher-is-released-as-a-runtime-binary/) explains why.
+
+The convention is stable because the composition tooling parses it, which makes any change to it a breaking change for that tooling.
 
 These are per-module artifacts and not a bundled engine. Assembling a specific set of module versions into something runnable is the job of [`compose`](../composition/), and it consumes these artifacts rather than producing them.
 

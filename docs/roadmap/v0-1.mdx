@@ -32,11 +32,11 @@ The ECS (v0.2), asset loading (v0.3), lighting (v0.4), input beyond the window c
 
 The pipeline works end to end on Linux and Windows. `liara-platform` opens the window and reports its events, its native handle, the shutdown request and the clock. `liara-renderer` creates the Vulkan device, draws the meshes the launcher uploaded, and recreates its swapchain when the window is resized ([ADR 0019](../../adr/0019-the-renderer-recreates-its-swapchain/)). The launcher loads and negotiates the modules through the framework, and advances the core on a fixed time step ([ADR 0018](../../adr/0018-a-fixed-time-step/)). CI presents 120 frames on Windows, on a software driver ([ADR 0021](../../adr/0021-software-vulkan-on-the-windows-runners/)), and resizing, minimizing and closing the window have been checked by hand there.
 
-Three things are left:
+The [composition tool](#the-composition-tool) assembles the released launcher and modules into a directory that runs, without compiling anything.
 
-- The [composition tool](#the-composition-tool), which is not started and needs module releases to compose.
-- The "Build hello triangle" page.
-- The releases: ABI 0.3.0, then the modules built against it, `liara-platform` having had none so far, and the manifests that record which versions go together.
+ABI 0.3.0 is released, and so are the modules built against it. Their manifests record which versions go together.
+
+One thing is left, the "Build hello triangle" page.
 
 ## Definition of Done
 
@@ -48,16 +48,16 @@ Three things are left:
 - [x] Version negotiation between core and renderer is exercised: a mismatch is detected before anything is called, produces a clear error and refuses to proceed, with no crash and no silent mismatch. Under the `-runtime` presets the same check runs after symbol resolution rather than before the first call, and both paths reach the same verdict.
 - [x] Tests pass on every platform.
 - [ ] The user documentation has a "Build hello triangle" page.
-- [ ] The compatibility record is updated.
+- [x] The compatibility record is updated.
 - [x] The v1 manifest schema is retired: no manifest declares it, and a new one that did would not pass validation. Reading v1 stays, for old-tag rebuilds.
-- [ ] `liara-platform` exists, is released, and appears in it.
+- [x] `liara-platform` exists, is released, and appears in it.
 - [x] Closing the window and sending SIGINT produce the same clean shutdown path.
 
 ---
 
 ## The composition tool <Badge text="Experimental" variant="caution" />
 
-Not a milestone of its own. It is a developer tool that becomes useful the moment more than one module has independently moving versions, which is as soon as v0.1 ships, and it is introduced here in a deliberately minimal form.
+Not a milestone of its own. It is a developer tool that becomes useful the moment more than one module has independently moving versions, which is as soon as v0.1 ships, and it is introduced here in a deliberately minimal form. It is the `compose` command, and [Composing released modules](../../tooling/composition/) describes it.
 
 ### Why
 
@@ -77,10 +77,10 @@ User-facing polish, meaning interactive selection, friendly diagnostics and a cu
 
 ### Definition of Done
 
-- [ ] Given explicit module versions, it fetches the matching artifacts and manifests.
-- [ ] It rejects an ABI-incompatible combination with a clear message, before assembly.
-- [ ] It assembles a compatible combination into a layout the launcher can run against.
-- [ ] It works on Linux for my own workflow.
+- [x] Given explicit module versions, it fetches the matching artifacts and manifests.
+- [x] It rejects an ABI-incompatible combination with a clear message, before assembly.
+- [x] It assembles a compatible combination into a layout the launcher can run against.
+- [x] It works on Linux for my own workflow.
 
 ---
 

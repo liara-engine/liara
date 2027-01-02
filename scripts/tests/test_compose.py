@@ -148,9 +148,16 @@ def catalog(latest: str = "0.3.0", **versions) -> compose.Catalog:
     return compose.Catalog(latest, tuple(abis), (compose.LAUNCHER, *modules), table)
 
 
-def solve(known: compose.Catalog, unpublished=(), local=None, **request) -> compose.Resolution:
+def solve(known: compose.Catalog, unpublished=(), local=None, current=None, **request) -> compose.Resolution:
     return compose.resolve(compose.Request(**request), known, PROVIDES,
-                           lambda component, version: (component.key, version) not in unpublished, local)
+                           lambda component, version: (component.key, version) not in unpublished, local, current)
+
+
+def existing(abi: str = "0.3.0", status: str = "composed", **versions) -> compose.Composition:
+    """A set made earlier: BASE's newest versions, with the ones named replaced, or removed by None."""
+    newest = {"launcher": "0.2.1", "core": "0.3.0", "platform": "0.1.0", "renderer": "0.2.0"}
+    kept = {key: version for key, version in {**newest, **versions}.items() if version is not None}
+    return compose.Composition("mine", Path("/composed/mine"), status, "clang", abi, kept, {})
 
 
 def picked(resolution: compose.Resolution) -> dict:
@@ -265,6 +272,106 @@ class Resolver(TemporaryDirectoryTest):
                 ("conflicting-request", (), {"abi": "0.2.5", "launcher_version": "0.2.1"})):
             with self.subTest(code, **request), self.assertFails(code):
                 solve(catalog(), unpublished, **request)
+
+    def test_ignoring_compatibility_keeps_what_was_given(self):
+        found = solve(catalog(), modules={"renderer": "0.1.2"}, ignore_compatibility=True)
+        self.assertTrue(found.ok)
+        # The module does not set the target, or the launcher would be chosen to suit it.
+        self.assertEqual((found.target_abi, found.target_origin), ("0.3.0", "latest"))
+        self.assertEqual(picked(found), {"launcher": "0.2.1", "core": "0.3.0", "platform": "0.1.0",
+                                         "renderer": "0.1.2"})
+        self.assertEqual(statuses(found), {"launcher": "ok", "core": "ok", "platform": "ok",
+                                           "renderer": "overridden"})
+        self.assertIn("0.3.0", found.entries[-1].note)
+
+    def test_ignoring_compatibility_takes_the_newest_when_none_is_compatible(self):
+        found = solve(catalog("0.4.0", launcher={"0.2.1": "0.3.0", "0.3.0": "0.4.0"}), ignore_compatibility=True)
+        self.assertTrue(found.ok)
+        self.assertEqual(picked(found), {"launcher": "0.3.0", "core": "0.3.0", "platform": "0.1.0",
+                                         "renderer": "0.2.0"})
+        self.assertEqual(statuses(found)["core"], "overridden")
+
+    def test_ignoring_compatibility_changes_nothing_when_all_is_compatible(self):
+        self.assertEqual(solve(catalog(), ignore_compatibility=True), solve(catalog()))
+
+    def test_ignoring_compatibility_does_not_invent_a_release(self):
+        with self.assertFails("not-published"):
+            solve(catalog(), {("core", "0.2.4")}, modules={"core": "0.2.4"}, ignore_compatibility=True)
+        self.assertFalse(solve(catalog("0.4.0"), ignore_compatibility=True).ok)  # No launcher for that ABI.
+
+
+CURRENT_1_0 = {"abi": "1.0.0", "launcher": "1.0.0", "core": "1.0.0", "platform": "1.0.0", "renderer": "1.0.0"}
+
+
+def stable(latest: str, *others: str) -> compose.Catalog:
+    """Every component released once per ABI, under the ABI's own number."""
+    releases = {abi: abi for abi in ("1.0.0", *others, latest)}
+    return catalog(latest, launcher=releases, core=releases, platform=releases, renderer=releases)
+
+
+class Update(TemporaryDirectoryTest):
+    def test_takes_the_newest_abi_that_breaks_nothing(self):
+        found = solve(stable("2.0.0", "1.1.0", "1.2.0"), current=existing(**CURRENT_1_0))
+        self.assertTrue(found.ok)
+        self.assertEqual((found.target_abi, found.target_origin), ("1.2.0", "update"))
+        self.assertEqual(set(picked(found).values()), {"1.2.0"})
+
+    def test_before_1_0_a_minor_is_a_break(self):
+        releases = {"0.3.0": "0.3.0", "0.3.1": "0.3.1", "0.4.0": "0.4.0"}
+        known = catalog("0.4.0", launcher=releases, core=releases, platform=releases, renderer=releases)
+        found = solve(known, current=existing(launcher="0.3.0", core="0.3.0", platform="0.3.0", renderer="0.3.0"))
+        self.assertEqual((found.target_abi, set(picked(found).values())), ("0.3.1", {"0.3.1"}))
+
+    def test_says_when_a_newer_abi_was_left_aside(self):
+        found = solve(stable("2.0.0"), current=existing(**CURRENT_1_0))
+        self.assertEqual(len(found.notes), 1)
+        self.assertIn("2.0.0", found.notes[0])
+        self.assertEqual(solve(stable("1.1.0"), current=existing(**CURRENT_1_0)).notes, ())
+
+    def test_takes_new_versions_on_the_same_abi(self):
+        found = solve(catalog(core={"0.3.0": "0.3.0", "0.3.1": "0.3.0"}), current=existing())
+        self.assertEqual(picked(found), {"launcher": "0.2.1", "core": "0.3.1", "platform": "0.1.0",
+                                         "renderer": "0.2.0"})
+
+    def test_falls_back_when_the_newest_abi_has_no_complete_set(self):
+        releases = {"1.0.0": "1.0.0", "1.1.0": "1.1.0"}
+        known = catalog("1.1.0", launcher=releases, core=releases, platform={"1.0.0": "1.0.0", "1.0.1": "1.0.0"},
+                        renderer=releases)
+        found = solve(known, current=existing(**CURRENT_1_0))
+        self.assertTrue(found.ok)
+        self.assertEqual((picked(found)["launcher"], picked(found)["core"], picked(found)["platform"]),
+                         ("1.0.0", "1.1.0", "1.0.1"))
+
+    def test_never_goes_back_to_an_older_version(self):
+        # The launcher of this set is newer than the newest one compatible with its modules.
+        known = catalog("0.3.1", launcher={"0.2.1": "0.3.0", "0.2.2": "0.3.1"})
+        found = solve(known, current=existing("0.3.1", launcher="0.2.2"))
+        self.assertFalse(found.ok)
+        self.assertEqual(picked(found)["launcher"], "0.2.2")
+
+    def test_a_module_of_the_set_is_never_dropped(self):
+        found = solve(catalog(core={"0.1.0": "0.3.0"}), current=existing())
+        self.assertFalse(found.ok)
+        self.assertEqual((picked(found)["core"], statuses(found)["core"]), ("0.3.0", "incompatible"))
+
+    def test_an_overridden_module_is_kept_until_a_compatible_one_exists(self):
+        known = catalog(renderer={"0.1.2": "0.2.1", "0.1.3": "0.2.1"})
+        found = solve(known, current=existing(renderer="0.1.2"), ignore_compatibility=True)
+        self.assertEqual((picked(found)["renderer"], statuses(found)["renderer"]), ("0.1.2", "overridden"))
+        self.assertFalse(solve(known, current=existing(renderer="0.1.2")).ok)
+        self.assertEqual(picked(solve(catalog(), current=existing(renderer="0.1.2")))["renderer"], "0.2.0")
+
+    def test_a_local_launcher_stays(self):
+        local = compose.LocalLauncher(Path("/x"), "0.2.0", "1.0.0")
+        found = solve(stable("1.1.0"), local=local, current=existing(**{**CURRENT_1_0, "launcher": "0.2.0"}))
+        self.assertTrue(found.ok)
+        self.assertEqual((picked(found)["launcher"], picked(found)["core"], found.target_abi),
+                         ("0.2.0", "1.1.0", "1.0.0"))
+
+    def test_an_abi_declared_before_its_release_is_not_a_target(self):
+        known = stable("1.0.0")
+        known = compose.Catalog("1.0.0", (*known.abis, "1.1.0"), known.components, known.versions)
+        self.assertEqual(solve(known, current=existing(**CURRENT_1_0)).target_abi, "1.0.0")
 
 
 CORE = compose.module_component("liara-core")
@@ -549,6 +656,112 @@ class Composition(TemporaryDirectoryTest):
         self.assertTrue((outcome.path / "liara_launcher").is_file())
         self.assertFalse([url for url in self.releases.archives_requested() if "launcher" in url])
 
+    def test_ignoring_compatibility_lets_the_launcher_decide(self):
+        request = {"modules": {"renderer": "0.1.2"}, "launcher_version": "0.2.1", "ignore_compatibility": True}
+        outcome = self.compose(**request)
+        self.assertEqual(outcome.status, "composed")
+        self.assertEqual(outcome.path.name, "launcher-0.2.1_core-0.3.0_platform-0.1.0_renderer-0.1.2_clang")
+        self.assertEqual((outcome.path / "libliara_renderer.so").read_bytes(), b"renderer 0.1.2")
+        self.releases.add_launcher("0.2.1", "0.3.0", "#!/bin/sh\necho refused\nexit 1\n")
+        self.assertEqual(self.compose(**request).status, "smoke-failed")
+
+    def snapshot(self, name: str) -> dict:
+        return {path.name: path.read_bytes() for path in (self.root / name).iterdir()}
+
+    def test_update_replaces_a_named_set(self):
+        self.compose(name="mine")
+        self.releases.add_module("core", "0.3.1", "0.3.0")
+        outcome = self.compose(update="mine")
+        self.assertEqual((outcome.status, outcome.path), ("composed", self.root / "mine"))
+        self.assertEqual(self.visible(), ["mine"])
+        self.assertEqual((outcome.path / "libliara_core.so").read_bytes(), b"core 0.3.1")
+        self.assertFalse((outcome.path / "libliara_core.so.0.3.0").exists())
+        self.assertEqual(outcome.to_json()["updated_from"], {"launcher": "0.2.1", "core": "0.3.0",
+                                                             "platform": "0.1.0", "renderer": "0.2.0"})
+
+    def test_update_of_a_set_named_after_its_versions_makes_another(self):
+        self.compose()
+        self.releases.add_module("core", "0.3.1", "0.3.0")
+        outcome = self.compose(update=LATEST_NAME)
+        self.assertEqual(outcome.path.name, LATEST_NAME.replace("core-0.3.0", "core-0.3.1"))
+        self.assertEqual(self.visible(), sorted([LATEST_NAME, outcome.path.name]))
+
+    def test_update_under_another_name_keeps_the_first(self):
+        self.compose(name="mine")
+        before = self.snapshot("mine")
+        self.releases.add_module("core", "0.3.1", "0.3.0")
+        self.assertEqual(self.compose(update="mine", name="next").path, self.root / "next")
+        self.assertEqual(self.snapshot("mine"), before)
+
+    def test_update_with_nothing_new(self):
+        self.compose(name="mine")
+        before, downloads = self.snapshot("mine"), len(self.releases.archives_requested())
+        outcome = self.compose(update="mine")
+        self.assertEqual((outcome.status, outcome.path), ("up-to-date", self.root / "mine"))
+        self.assertEqual(self.snapshot("mine"), before)
+        self.assertEqual(len(self.releases.archives_requested()), downloads)
+
+    def test_update_makes_a_set_that_failed_again(self):
+        self.releases.add_launcher("0.2.1", "0.3.0", "#!/bin/sh\nexit 1\n")
+        self.assertEqual(self.compose(name="mine").status, "smoke-failed")
+        self.releases.add_launcher("0.2.1", "0.3.0")
+        self.assertEqual(self.compose(update="mine").status, "composed")
+
+    def test_update_refused_by_the_launcher_changes_nothing(self):
+        self.compose(name="mine")
+        before = self.snapshot("mine")
+        self.releases.add_launcher("0.2.2", "0.3.0", "#!/bin/sh\necho refused\nexit 1\n")
+        outcome = self.compose(update="mine")
+        self.assertEqual((outcome.status, outcome.path), ("smoke-failed", None))
+        self.assertIn("refused", outcome.smoke.output)
+        self.assertEqual(self.snapshot("mine"), before)
+        self.assertEqual(self.visible(), ["mine"])
+
+    def test_update_dry_run(self):
+        self.compose(name="mine")
+        before = self.snapshot("mine")
+        self.releases.add_module("core", "0.3.1", "0.3.0")
+        outcome = self.compose(update="mine", dry_run=True)
+        self.assertEqual((outcome.status, picked(outcome.resolution)["core"]), ("dry-run", "0.3.1"))
+        self.assertEqual(self.snapshot("mine"), before)
+
+    def test_update_keeps_a_local_launcher(self):
+        name = self.compose(launcher_path=self.launcher()).path.name
+        self.launcher().unlink()
+        self.releases.add_module("core", "0.3.1", "0.3.0")
+        outcome = self.compose(update=name)
+        self.assertEqual((outcome.status, outcome.path.name),
+                         ("composed", name.replace("core-0.3.0", "core-0.3.1")))
+        self.assertEqual(picked(outcome.resolution)["launcher"], "0.2.0")
+        self.releases.add_module("core", "0.3.2", "0.3.0")
+        self.assertEqual(self.compose(update=outcome.path.name, name="mine").status, "composed")
+        self.releases.add_module("core", "0.3.3", "0.3.0")
+        self.assertEqual(self.compose(update="mine").path.name, "mine")
+
+    def test_update_chooses_everything_itself(self):
+        self.compose(name="mine")
+        for request in ({"abi": "0.3.0"}, {"modules": {"core": "0.3.0"}}, {"launcher_version": "0.2.1"},
+                        {"launcher_path": self.launcher()}, {"toolchain": "gcc"}):
+            with self.subTest(request), self.assertFails("conflicting-request"):
+                self.compose(update="mine", **request)
+
+    def test_update_of_what_is_not_a_composition(self):
+        self.compose(name="mine")
+        (self.root / "empty").mkdir()
+        for name in ("absent", "empty", "../mine", ".cache", ""):
+            with self.subTest(name), self.assertFails("unknown-composition"):
+                self.compose(update=name)
+
+    def test_update_of_a_damaged_record(self):
+        record = self.compose(name="mine").path / "composition.json"
+        document = json.loads(record.read_text())
+        for content in ("", "[]", "{}", json.dumps({**document, "format_version": 2}),
+                        json.dumps({**document, "components": [None]}), json.dumps({**document, "target_abi": "x"}),
+                        json.dumps({**document, "components": []}), json.dumps({**document, "toolchain": None})):
+            record.write_text(content)
+            with self.subTest(content[:40]), self.assertFails("bad-composition"):
+                self.compose(update="mine")
+
     def test_unsupported_host(self):
         for system, machine in (("Windows", "AMD64"), ("Linux", "aarch64")):
             with self.subTest(system), mock.patch("platform.system", return_value=system), \
@@ -696,6 +909,38 @@ class Command(TemporaryDirectoryTest):
         code, out, _ = self.run_command("--json", "--renderer", "0.1.2", "--launcher-version", "0.2.1")
         renderer = json.loads(out)["components"][-1]
         self.assertEqual((code, renderer["version"], renderer["status"]), (1, "0.1.2", "incompatible"))
+
+    def test_text_ignored_compatibility_shows_what_the_launcher_says(self):
+        code, out, _ = self.run_command("--renderer", "0.1.2", "--ignore-compatibility")
+        self.assertEqual(code, 0)
+        for text in ("OVERRIDDEN", "Modules resolved at run time."):
+            self.assertIn(text, out)
+        code, out, _ = self.run_command("--renderer", "0.1.2", "--ignore-compatibility", "--dry-run")
+        self.assertEqual(code, 0)
+        self.assertNotIn("Compatible.", out)
+
+    def test_text_update(self):
+        self.run_command("--name", "mine")
+        code, out, _ = self.run_command("--update", "mine")
+        self.assertEqual(code, 0)
+        self.assertIn("up to date", out)
+        self.releases.add_module("core", "0.3.1", "0.3.0")
+        code, out, _ = self.run_command("--update", "mine")
+        self.assertEqual((code, out.splitlines()[-1].strip()), (0, str(self.root / "mine" / "liara_launcher")))
+        self.assertIn("was 0.3.0", out)
+
+    def test_text_failed_update_says_the_set_is_intact(self):
+        self.run_command("--name", "mine")
+        self.releases.add_launcher("0.2.2", "0.3.0", "#!/bin/sh\necho refused by the launcher\nexit 1\n")
+        code, out, _ = self.run_command("--update", "mine")
+        self.assertEqual(code, 1)
+        for text in ("refused by the launcher", "mine was not changed"):
+            self.assertIn(text, out)
+
+    def test_json_update_with_another_choice(self):
+        self.run_command("--name", "mine")
+        code, out, _ = self.run_command("--json", "--update", "mine", "--toolchain", "clang")
+        self.assertEqual((code, json.loads(out)["error"]["code"]), (1, "conflicting-request"))
 
     def test_the_two_launcher_options_exclude_each_other(self):
         code, _, err = self.run_command("--launcher", "x", "--launcher-version", "0.2.1")

@@ -51,9 +51,36 @@ When the latest ABI has no complete set, which happens between its release and t
 
 The launcher has to come from a [`-runtime` preset](../build/), since those are the ones that open their modules when they start. One built with another preset has its modules linked in, or expects them at link time, and is refused. The command copies the file, so a later build does not change the set.
 
+## Updating a set
+
+`--update` takes the name of an existing set and brings it to the newest versions that do not break its ABI:
+
+```bash
+./scripts/liara.sh compose --renderer 0.2.0 --name demo
+./scripts/liara.sh compose --update demo
+```
+
+The oracle decides what a break is, as it does everywhere else: the new ABI has to provide the one the set was composed for. From ABI 1.0.0 a set can go to 1.1.0 and not to 2.0.0. Before 1.0.0 a minor is a break, so it can go from 0.3.0 to 0.3.1 and not to 0.4.0. When the latest ABI is out of reach for that reason, the command says so. Only the ABI is considered: a module can change its own major version, as long as its ABI fits.
+
+An update never takes an older version than the one in the set, and it keeps the toolchain. It also keeps a launcher that was given with `--launcher`, and then updates the modules alone. Options that choose versions are refused with `--update`.
+
+A set that was given a name is replaced. One named after its versions would end up with a false name, so the update goes to a new directory and the old one stays. `--name` sends the update elsewhere in both cases. If the launcher refuses the new set, that set is discarded and the existing one is not touched.
+
+## Ignoring the manifests
+
+A manifest may be too strict: the version it refuses could work. `--ignore-compatibility` assembles the set anyway, and the launcher decides:
+
+```bash
+./scripts/liara.sh compose --core 0.2.4 --ignore-compatibility
+```
+
+The modules concerned are marked `OVERRIDDEN`, and the command shows what the launcher printed. That is the first function missing from a module, or else the ABI each binary was really built for. If the launcher accepts a set that the manifests refuse, the manifest row is probably wrong. The modules you give no longer choose the ABI, since a launcher of their own age would be picked and nothing would be tested. For a module you do not give, a compatible version is still preferred, and the newest one is taken when there is none.
+
+This option ignores what the manifests declare, and not the negotiation of the launcher, which is compiled in and reads the ABI from the binaries. It therefore cannot tell whether the rule of ADR 0022 is itself too strict. A successful run also proves only that the modules load and are accepted, so run the launcher for real before you correct a manifest.
+
 ## The result
 
-A set goes to `workspace/composed/<name>/`, which holds `liara_launcher`, the libraries, and `composition.json`. The default name lists the versions and the toolchain, and `--name` replaces it. Composing the same name again replaces the directory. A directory without a `composition.json` is never replaced.
+A set goes to `workspace/composed/<name>/`, which holds `liara_launcher`, the libraries, and `composition.json`. The default name lists the versions and the toolchain, and `--name demo` calls it `demo` instead. Composing the same name again replaces the directory. A directory without a `composition.json` is never replaced.
 
 The command runs `liara_launcher --smoke` in the new directory before it reports success. The launcher then loads every module and negotiates with the rule it was compiled with. It can refuse a set the manifests call compatible: a release is built against the `main` branch of `liara-interfaces`, so a binary can target a newer ABI than its manifest says. The directory is kept in that case, and the command exits with 1. `--no-smoke` skips the run.
 
@@ -68,12 +95,13 @@ Archives are kept in `workspace/composed/.cache/` and checked against the SHA-25
 | `status`       | Meaning                                                            | Exit code |
 |----------------|--------------------------------------------------------------------|-----------|
 | `composed`     | The set is in `path`                                               | 0         |
-| `dry-run`      | The set is compatible, and `--dry-run` stopped there               | 0         |
+| `up-to-date`   | `--update` found nothing newer, and changed nothing                | 0         |
+| `dry-run`      | The set can be assembled, and `--dry-run` stopped there            | 0         |
 | `incompatible` | `components` says which ones, `suggested_abi` may name another ABI | 1         |
 | `smoke-failed` | The launcher refused the set, and `smoke.output` says why          | 1         |
 | `error`        | No verdict was reached, and `error.code` says why                  | 1         |
 
-`composition.json` holds the same document. The logic is in `scripts/compose.py`, which neither prints nor exits, and `scripts/liara.py` only parses the arguments and displays the result.
+After an update, `updated_from` gives the previous versions, and a `smoke-failed` has no `path` since the new set was discarded. `composition.json` holds the same document, and `--update` reads it. The logic is in `scripts/compose.py`, which neither prints nor exits, and `scripts/liara.py` only parses the arguments and displays the result.
 
 ## What it does not do
 

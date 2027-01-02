@@ -17,7 +17,7 @@ import tempfile
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 RAW = "https://raw.githubusercontent.com/liara-engine"
@@ -30,6 +30,7 @@ ORACLE_TIMEOUT_SECONDS = 10
 LAUNCHER_TIMEOUT_SECONDS = 30
 
 FORMAT_VERSION = 1
+DEFAULT_TOOLCHAIN = "clang"
 LAUNCHER_FILE = "liara_launcher"
 RECORD_FILE = "composition.json"
 
@@ -153,14 +154,20 @@ class Oracle:
 # --- Choosing the versions ---------------------------------------------------
 @dataclass(frozen=True)
 class Request:
-    """What the caller asks for. Anything left out is chosen by `resolve`."""
+    """What the caller asks for. Anything left out is chosen by `resolve`.
+
+    `update` names an existing composition to bring forward. It excludes the fields that choose versions, the launcher
+    and the toolchain, all of which come from that composition.
+    """
 
     abi: str | None = None
     modules: Mapping[str, str] = field(default_factory=dict)
     launcher_version: str | None = None
     launcher_path: Path | None = None
-    toolchain: str = "clang"
+    toolchain: str | None = None
     name: str | None = None
+    update: str | None = None
+    ignore_compatibility: bool = False
     dry_run: bool = False
     smoke: bool = True
 
@@ -170,6 +177,20 @@ class LocalLauncher:
     path: Path
     version: str
     abi: str
+
+
+@dataclass(frozen=True)
+class Composition:
+    """A set made earlier, read back from its record. `local` is its launcher, when that came from no release."""
+
+    name: str
+    path: Path
+    status: str
+    toolchain: str
+    target_abi: str
+    versions: Mapping[str, str]
+    abis: Mapping[str, tuple[str, ...]]
+    local: LocalLauncher | None = None
 
 
 @dataclass(frozen=True)
@@ -184,7 +205,10 @@ class Catalog:
 
 @dataclass(frozen=True)
 class Entry:
-    """One line of the verdict. `status` is ok, incompatible, missing or left-out."""
+    """One line of the verdict. `status` is ok, overridden, incompatible, missing or left-out.
+
+    An overridden module is incompatible according to its manifest, and in the set because the caller ignores that.
+    """
 
     key: str
     version: str | None
@@ -192,10 +216,14 @@ class Entry:
     status: str
     note: str = ""
 
+    @property
+    def included(self) -> bool:
+        return self.status in ("ok", "overridden")
+
 
 @dataclass(frozen=True)
 class Resolution:
-    """A set of versions and its verdict. `target_origin` is given, launcher, modules or latest."""
+    """A set of versions and its verdict. `target_origin` is given, launcher, modules, latest or update."""
 
     target_abi: str
     target_origin: str
@@ -205,19 +233,31 @@ class Resolution:
 
     @property
     def ok(self) -> bool:
-        return all(entry.status in ("ok", "left-out") for entry in self.entries)
+        return all(entry.included or entry.status == "left-out" for entry in self.entries)
+
+    @property
+    def overridden(self) -> bool:
+        return any(entry.status == "overridden" for entry in self.entries)
+
+    def versions(self) -> dict[str, str]:
+        """The version of each component in the set."""
+        return {entry.key: entry.version for entry in self.entries if entry.included}
 
 
 class _Resolver:
     def __init__(self, request: Request, catalog: Catalog, provides: Callable[[str, str], bool],
-                 is_published: Callable[[Component, str], bool], local: LocalLauncher | None):
+                 is_published: Callable[[Component, str], bool], local: LocalLauncher | None,
+                 current: Composition | None):
         self._request = request
         self._catalog = catalog
         self._provides = provides
         self._is_published = is_published
         self._local = local
+        self._current = current
 
     def run(self) -> Resolution:
+        if self._current is not None:
+            return self._update(self._current.target_abi)
         self._check_request()
         target, origin = self._target()
         found = self._solve(target, origin)
@@ -228,6 +268,24 @@ class _Resolver:
         for abi in sorted(older, key=version_key, reverse=True):
             if self._solve(abi, "given").ok:
                 return Resolution(found.target_abi, origin, found.entries, found.notes, abi)
+        return found
+
+    def _update(self, abi: str) -> Resolution:
+        """The newest set on an ABI that provides `abi`, which is what makes an ABI free of breaking changes for it."""
+        latest = self._catalog.latest_abi
+        targets = [abi]
+        if self._local is None:
+            targets += [newer for newer in self._catalog.abis if version_key(abi) < version_key(newer) <=
+                        version_key(latest) and self._provides(newer, abi)]
+        attempts = []
+        for target in sorted(targets, key=version_key, reverse=True):
+            attempts.append(self._solve(target, "update"))
+            if attempts[-1].ok:
+                break
+        found = attempts[-1] if attempts[-1].ok else attempts[0]
+        if version_key(latest) > version_key(abi) and not self._provides(latest, abi):
+            note = f"ABI {latest} breaks ABI {abi}, so the update stays below it. Compose a new set to use it."
+            return replace(found, notes=(*found.notes, note))
         return found
 
     def _check_request(self) -> None:
@@ -248,7 +306,8 @@ class _Resolver:
 
     def _given_launcher(self) -> Entry | None:
         if self._local is not None:
-            return Entry(LAUNCHER.key, self._local.version, (self._local.abi,), "ok", f"local: {self._local.path}")
+            note = f"local: {self._local.path}" if self._current is None else "local, kept from the set"
+            return Entry(LAUNCHER.key, self._local.version, (self._local.abi,), "ok", note)
         version = self._request.launcher_version
         if version is not None:
             return Entry(LAUNCHER.key, version, self._catalog.versions[LAUNCHER.key][version], "ok")
@@ -263,7 +322,7 @@ class _Resolver:
             return self._request.abi, "given"
         if launcher is not None:
             return max(launcher.abis, key=version_key), "launcher"
-        if self._request.modules:
+        if self._request.modules and not self._request.ignore_compatibility:
             declared = [abi for key, version in self._request.modules.items()
                         for abi in self._catalog.versions[key][version]]
             return max(declared, key=version_key), "modules"
@@ -275,7 +334,12 @@ class _Resolver:
                      if self._provides(abi, candidate)), None)
 
     def _newest_first(self, key: str) -> list[tuple[str, tuple[str, ...]]]:
-        return sorted(self._catalog.versions[key].items(), key=lambda item: version_key(item[0]), reverse=True)
+        """The versions that can be chosen. An update never goes back to an older one."""
+        versions = self._catalog.versions[key].items()
+        if self._current is not None and key in self._current.versions:
+            oldest = version_key(self._current.versions[key])
+            versions = [item for item in versions if version_key(item[0]) >= oldest]
+        return sorted(versions, key=lambda item: version_key(item[0]), reverse=True)
 
     def _solve(self, target: str, origin: str) -> Resolution:
         """Tries the launchers from the newest to the oldest, and reports on the newest when none gives a full set."""
@@ -308,13 +372,14 @@ class _Resolver:
 
     def _module(self, component: Component, target: str, required: str, notes: dict[str, None]) -> Entry:
         key = component.key
+        refused = "overridden" if self._request.ignore_compatibility else "incompatible"
         refusal = f"does not provide ABI {required}"
         given = self._request.modules.get(key)
         if given is not None:
             abis = self._catalog.versions[key][given]
             if any(self._provides(abi, required) for abi in abis):
                 return Entry(key, given, abis, "ok")
-            return Entry(key, given, abis, "incompatible", refusal)
+            return Entry(key, given, abis, refused, refusal)
 
         candidates = self._newest_first(key)
         compatible = [(version, abis) for version, abis in candidates
@@ -323,6 +388,8 @@ class _Resolver:
             if self._has_archive(component, version, notes):
                 return Entry(key, version, abis, "ok")
 
+        if self._current is not None and key in self._current.versions:
+            return Entry(key, self._current.versions[key], self._current.abis.get(key, ()), refused, refusal)
         if not any(self._is_published(component, version) for version, _ in candidates):
             # A manifest names a version before its release exists, so this is what a new module looks like. If the
             # launcher does need it, the smoke run says so.
@@ -330,7 +397,7 @@ class _Resolver:
         if not compatible and all(version_key(abi) > version_key(target) for _, abis in candidates for abi in abis):
             return Entry(key, None, (), "left-out", f"did not exist yet at ABI {target}")
         version, abis = next(item for item in candidates if self._is_published(component, item[0]))
-        return Entry(key, version, abis, "incompatible", refusal)
+        return Entry(key, version, abis, refused, refusal)
 
     def _has_archive(self, component: Component, version: str, notes: dict[str, None]) -> bool:
         if self._is_published(component, version):
@@ -340,12 +407,14 @@ class _Resolver:
 
 
 def resolve(request: Request, catalog: Catalog, provides: Callable[[str, str], bool],
-            is_published: Callable[[Component, str], bool], local: LocalLauncher | None = None) -> Resolution:
+            is_published: Callable[[Component, str], bool], local: LocalLauncher | None = None,
+            current: Composition | None = None) -> Resolution:
     """Chooses a version for everything `request` leaves open, and checks the ones it gives.
 
     The launcher sets the requirement, as it does when it runs: each module's ABI has to provide the launcher's.
+    `current` is the composition to update, if that is what the request is for.
     """
-    return _Resolver(request, catalog, provides, is_published, local).run()
+    return _Resolver(request, catalog, provides, is_published, local, current).run()
 
 
 # --- Downloads and archives --------------------------------------------------
@@ -528,9 +597,10 @@ def inspect_launcher(path: Path) -> LocalLauncher:
 # --- Composing ---------------------------------------------------------------
 @dataclass(frozen=True)
 class Outcome:
-    """What came out of a request. `status` is composed, dry-run, incompatible or smoke-failed.
+    """What came out of a request. `status` is composed, up-to-date, dry-run, incompatible or smoke-failed.
 
-    `archives` gives the file name and the SHA-256 of each archive used, by component key.
+    `archives` gives the file name and the SHA-256 of each archive used, by component key. `updated_from` gives the
+    versions before an update, by component key too.
     """
 
     status: str
@@ -539,6 +609,7 @@ class Outcome:
     path: Path | None = None
     smoke: Smoke | None = None
     archives: Mapping[str, tuple[str, str]] = field(default_factory=dict)
+    updated_from: Mapping[str, str] | None = None
 
     def to_json(self) -> dict:
         components = []
@@ -555,6 +626,7 @@ class Outcome:
             "components": components,
             "notes": list(self.resolution.notes),
             "suggested_abi": self.resolution.suggested_abi,
+            "updated_from": None if self.updated_from is None else dict(self.updated_from),
             "path": None if self.path is None else str(self.path),
             "smoke": None if self.smoke is None else {"passed": self.smoke.passed, "output": self.smoke.output},
         }
@@ -569,6 +641,10 @@ def compose(request: Request, module_repos: Sequence[str], root: Path, fetch: Fe
     if request.name is not None and NAME_PATTERN.fullmatch(request.name) is None:
         raise ComposeError("bad-name", f"'{request.name}' cannot name a composition: use letters, digits and _.+- "
                            "only, 200 at most, starting with a letter, a digit or _.", name=request.name)
+    if request.update is not None and (request.abi, request.launcher_version, request.launcher_path, request.toolchain,
+                                       *request.modules) != (None, None, None, None):
+        raise ComposeError("conflicting-request", "An update chooses the versions itself, and keeps the launcher's "
+                           "origin and the toolchain of the set. To choose them, compose a new set.")
     try:
         return _compose(request, module_repos, root, fetch, progress)
     except OSError as error:
@@ -577,18 +653,52 @@ def compose(request: Request, module_repos: Sequence[str], root: Path, fetch: Fe
 
 def _compose(request: Request, module_repos: Sequence[str], root: Path, fetch: Fetch,
              progress: Callable[[str], None]) -> Outcome:
+    current = None if request.update is None else read_composition(root, request.update)
+    request = replace(request, toolchain=current.toolchain if current else request.toolchain or DEFAULT_TOOLCHAIN)
     store = Store(root / ".cache", request.toolchain, fetch)
     progress("Reading the manifests")
     catalog = _read_catalog(store, module_repos)
     progress(f"Checking compatibility with the oracle of ABI {catalog.latest_abi}")
     oracle = store.oracle(catalog.latest_abi)
-    local = None if request.launcher_path is None else inspect_launcher(request.launcher_path)
-    resolution = resolve(request, catalog, oracle.provides, store.is_published, local)
+    local = current.local if current else None
+    if request.launcher_path is not None:
+        local = inspect_launcher(request.launcher_path)
+    resolution = resolve(request, catalog, oracle.provides, store.is_published, local, current)
+    before = current.versions if current else None
     if not resolution.ok:
-        return Outcome("incompatible", request.toolchain, resolution)
+        return Outcome("incompatible", request.toolchain, resolution, updated_from=before)
+    if current and current.status == "composed" and resolution.versions() == before:
+        return Outcome("up-to-date", request.toolchain, resolution, current.path, updated_from=before)
     if request.dry_run:
-        return Outcome("dry-run", request.toolchain, resolution)
-    return _assemble(request, catalog, resolution, local, store, root, progress)
+        return Outcome("dry-run", request.toolchain, resolution, updated_from=before)
+    return _assemble(request, catalog, resolution, local, current, store, root, progress)
+
+
+def read_composition(root: Path, name: str) -> Composition:
+    """The composition of that name in `root`, from the record it was given when it was made."""
+    record = root / name / RECORD_FILE
+    if NAME_PATTERN.fullmatch(name) is None or not record.is_file():
+        raise ComposeError("unknown-composition", f"There is no composition named '{name}' in {root}.", name=name)
+    try:
+        document = json.loads(record.read_bytes())
+        if document["format_version"] != FORMAT_VERSION:
+            raise ValueError(f"format {document['format_version']} is not supported")
+        toolchain, target_abi, status = document["toolchain"], document["target_abi"], document["status"]
+        kept = {line["key"]: line for line in document["components"] if line["version"] is not None}
+        versions = {key: line["version"] for key, line in kept.items()}
+        abis = {key: tuple(line["abi"]) for key, line in kept.items()}
+        for version in (target_abi, *versions.values(), *(abi for declared in abis.values() for abi in declared)):
+            version_key(version)
+        if not isinstance(toolchain, str):
+            raise ValueError("it names no toolchain")
+        launcher = kept[LAUNCHER.key]
+        local = None
+        if launcher["archive"] is None:
+            local = LocalLauncher(record.parent / LAUNCHER_FILE, launcher["version"], abis[LAUNCHER.key][0])
+    except (ValueError, LookupError, TypeError, ComposeError) as error:
+        raise ComposeError("bad-composition", f"{record} cannot be read ({error}). Compose the set again.",
+                           path=str(record)) from error
+    return Composition(name, record.parent, status, toolchain, target_abi, versions, abis, local)
 
 
 def _read_catalog(store: Store, module_repos: Sequence[str]) -> Catalog:
@@ -611,23 +721,30 @@ def _read_catalog(store: Store, module_repos: Sequence[str]) -> Catalog:
                    components, versions)
 
 
-def _default_name(resolution: Resolution, local: LocalLauncher | None, toolchain: str) -> str:
-    parts = []
-    for entry in resolution.entries:
-        if entry.status == "ok":
-            is_local = entry.key == LAUNCHER.key and local is not None
-            parts.append(f"{entry.key}-{'local' if is_local else entry.version}")
+def _default_name(versions: Mapping[str, str], local: LocalLauncher | None, toolchain: str) -> str:
+    parts = [f"{key}-{'local' if key == LAUNCHER.key and local is not None else version}"
+             for key, version in versions.items()]
     return "_".join([*parts, toolchain])
 
 
-def _assemble(request: Request, catalog: Catalog, resolution: Resolution, local: LocalLauncher | None, store: Store,
-              root: Path, progress: Callable[[str], None]) -> Outcome:
-    final = root / (request.name or _default_name(resolution, local, request.toolchain))
+def _name(request: Request, versions: Mapping[str, str], local: LocalLauncher | None,
+          current: Composition | None) -> str:
+    """An update keeps a name somebody chose. A name made of the versions would become false, so it is made again."""
+    if request.name is not None:
+        return request.name
+    if current is not None and current.name != _default_name(current.versions, current.local, current.toolchain):
+        return current.name
+    return _default_name(versions, local, request.toolchain)
+
+
+def _assemble(request: Request, catalog: Catalog, resolution: Resolution, local: LocalLauncher | None,
+              current: Composition | None, store: Store, root: Path, progress: Callable[[str], None]) -> Outcome:
+    versions = resolution.versions()
+    final = root / _name(request, versions, local, current)
     if os.path.lexists(final) and not (final / RECORD_FILE).is_file():
         raise ComposeError("not-a-composition", f"{final} exists and was not made by this tool. Remove it, or choose "
                            "another name.", path=str(final))
 
-    versions = {entry.key: entry.version for entry in resolution.entries if entry.status == "ok"}
     archives = {}
     root.mkdir(parents=True, exist_ok=True)
     # Inside root, so that the last step is a rename on one filesystem.
@@ -652,7 +769,11 @@ def _assemble(request: Request, catalog: Catalog, resolution: Resolution, local:
             progress("Running the launcher with --smoke")
             smoke = _run_launcher(assembled / LAUNCHER_FILE)
         status = "composed" if smoke is None or smoke.passed else "smoke-failed"
-        outcome = Outcome(status, request.toolchain, resolution, final, smoke, archives)
+        before = None if current is None else current.versions
+        if current is not None and status == "smoke-failed":
+            # The set that worked stays as it is, and this one goes away with the temporary directory.
+            return Outcome(status, request.toolchain, resolution, None, smoke, archives, before)
+        outcome = Outcome(status, request.toolchain, resolution, final, smoke, archives, before)
         (assembled / RECORD_FILE).write_text(json.dumps(outcome.to_json(), indent=2) + "\n", encoding="utf-8")
 
         if final.exists():
